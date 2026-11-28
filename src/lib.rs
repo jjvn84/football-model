@@ -4,7 +4,8 @@
 //! project [kriegaex/Soccer-Table](https://github.com/kriegaex/Soccer-Table):
 //!
 //! * [`Team`] — a team with a stable ID and a display name.
-//! * [`Match`] — a fixture with an optional date, score and penalty shoot-out.
+//! * [`Match`] — a fixture with an optional offset-aware date, score,
+//!   penalty shoot-out and venue metadata.
 //! * [`Group`] — a group or league with teams, matches and a table.
 //! * [`Table`] / [`TableRow`] — calculated standings.
 //! * [`Ranking`] — configurable ranking criteria with successor and child
@@ -33,6 +34,36 @@
 //! assert_eq!(leader.team().id(), "A");
 //! assert_eq!(leader.points(), 3);
 //! assert_eq!(leader.goals_difference(), 2);
+//! ```
+//!
+//! # Dates and venues
+//!
+//! A [`MatchDate`] stores the venue's wall-clock time and an optional UTC
+//! offset, so fixtures can be ordered chronologically and converted to a
+//! user's local time. Matches can also carry a city and stadium name.
+//!
+//! ```
+//! use football_data::{Group, Match, MatchDate, Ranking, Team};
+//!
+//! let mut group = Group::new("A", "Group A", Ranking::goals_difference());
+//! let cze = group.add_team(Team::new("CZE", "Czech Republic"));
+//! let pol = group.add_team(Team::new("POL", "Poland"));
+//!
+//! let kick_off = MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120);
+//! assert_eq!(kick_off.to_utc().hour(), 18);
+//! assert_eq!(kick_off.to_offset(-300).hour(), 13);
+//!
+//! group
+//!     .add_match(
+//!         Match::played(Some(kick_off), cze, pol, 1, 0)
+//!             .with_city("Wrocław")
+//!             .with_stadium("Stadion Miejski"),
+//!     )
+//!     .unwrap();
+//!
+//! let fixture = &group.matches()[0];
+//! assert_eq!(fixture.city(), Some("Wrocław"));
+//! assert_eq!(fixture.stadium(), Some("Stadion Miejski"));
 //! ```
 //!
 //! # Ranking strategies

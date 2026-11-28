@@ -11,7 +11,8 @@ those concepts into reusable building blocks.
 ## What is included
 
 - **Teams** with a stable ID and a display name.
-- **Matches** with an optional date, regular-time score and penalty shoot-out.
+- **Matches** with an optional offset-aware date, regular-time score, penalty
+  shoot-out, city and stadium name.
 - **Groups / leagues** that own their teams, matches and table.
 - **Tables** with the usual columns: played, won, drawn, lost, goals for,
   goals against, goal difference, away goals and points.
@@ -53,7 +54,8 @@ assert_eq!(leader.points(), 3);
 assert_eq!(leader.goals_difference(), 2);
 ```
 
-Matches can also carry an explicit date, and rankings can be selected by named strategy:
+Matches can also carry an explicit kick-off time with a UTC offset, venue
+metadata, and a ranking selected by named strategy:
 
 ```rust
 use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
@@ -62,16 +64,27 @@ let mut group = Group::new("A", "Group A", RankingStrategy::Euro2012.ranking());
 let cze = group.add_team(Team::new("CZE", "Czech Republic"));
 let pol = group.add_team(Team::new("POL", "Poland"));
 
+let kick_off = MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120);
+
 group
-    .add_match(Match::played(
-        Some(MatchDate::new(2012, 6, 16, 20, 45)),
-        cze,
-        pol,
-        1,
-        0,
-    ))
+    .add_match(
+        Match::played(Some(kick_off), cze, pol, 1, 0)
+            .with_city("Wrocław")
+            .with_stadium("Stadion Miejski"),
+    )
     .unwrap();
+
+assert_eq!(kick_off.to_utc().hour(), 18);
+assert_eq!(kick_off.to_offset(-300).hour(), 13);
 ```
+
+`MatchDate` keeps the venue's wall-clock time and an optional UTC offset. Dates
+are ordered chronologically by UTC instant, and `to_utc()` / `to_offset()`
+convert the same instant to another zone. When the offset is unknown, it is
+treated as UTC for ordering and conversion. The offset is fixed for the
+kick-off; the library does not model IANA timezone names or daylight-saving
+transitions. An app that lets users choose a named zone should resolve that
+zone to an offset before constructing or converting the date.
 
 ## Ranking strategies
 

@@ -1,25 +1,44 @@
 //! Matches (fixtures) and their results.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;
 
 use crate::team::{SharedTeam, Team};
 
-/// A calendar date and optional kick-off time.
+const MINUTES_PER_DAY: i64 = 24 * 60;
+
+/// A local wall-clock date and kick-off time with an optional UTC offset.
 ///
 /// Months and days are one-based (`1` = January, `1` = first day of the
 /// month), unlike Java's `Calendar`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// A date created with [`MatchDate::new`] is a civil time: it records what the
+/// clock at the venue showed, but not which instant that was. Use
+/// [`MatchDate::with_utc_offset`] when the kick-off instant must be
+/// unambiguous.
+///
+/// Dates are ordered chronologically by UTC instant. When the offset is
+/// unknown, it is treated as UTC (`+00:00`) for ordering and conversion.
+/// Dates that represent the same instant are ordered by their local
+/// representation as a deterministic tie-breaker.
+///
+/// The offset is fixed for the kick-off. This type does not model IANA
+/// timezone rules or daylight-saving transitions; an application that lets
+/// users choose a named zone should resolve that zone to an offset before
+/// constructing or converting the date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MatchDate {
-    pub year: i32,
-    pub month: u8,
-    pub day: u8,
-    pub hour: u8,
-    pub minute: u8,
+    year: i32,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    utc_offset_minutes: Option<i16>,
 }
 
 impl MatchDate {
-    /// Creates a date with a kick-off time.
+    /// Creates a local date and kick-off time without a known UTC offset.
     pub const fn new(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Self {
         Self {
             year,
@@ -27,12 +46,125 @@ impl MatchDate {
             day,
             hour,
             minute,
+            utc_offset_minutes: None,
+        }
+    }
+
+    /// Creates a date and kick-off time with a known UTC offset in minutes.
+    ///
+    /// For example, `120` is `UTC+02:00` and `-300` is `UTC-05:00`.
+    pub const fn with_utc_offset(
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+        offset_minutes: i16,
+    ) -> Self {
+        Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            utc_offset_minutes: Some(offset_minutes),
         }
     }
 
     /// Creates a date without caring about the kick-off time.
     pub const fn date(year: i32, month: u8, day: u8) -> Self {
         Self::new(year, month, day, 0, 0)
+    }
+
+    /// The calendar year.
+    pub const fn year(&self) -> i32 {
+        self.year
+    }
+
+    /// The month, one-based (`1` = January).
+    pub const fn month(&self) -> u8 {
+        self.month
+    }
+
+    /// The day of the month, one-based.
+    pub const fn day(&self) -> u8 {
+        self.day
+    }
+
+    /// The hour of the kick-off time.
+    pub const fn hour(&self) -> u8 {
+        self.hour
+    }
+
+    /// The minute of the kick-off time.
+    pub const fn minute(&self) -> u8 {
+        self.minute
+    }
+
+    /// The UTC offset in minutes, if known.
+    pub const fn utc_offset_minutes(&self) -> Option<i16> {
+        self.utc_offset_minutes
+    }
+
+    /// Returns the same instant expressed in UTC.
+    ///
+    /// A date without a known offset is assumed to already be in UTC.
+    pub fn to_utc(self) -> Self {
+        self.to_offset(0)
+    }
+
+    /// Returns the same instant expressed at `offset_minutes` from UTC.
+    ///
+    /// A date without a known offset is assumed to already be in UTC.
+    pub fn to_offset(self, offset_minutes: i16) -> Self {
+        let local_minutes = self.utc_minutes() + i64::from(offset_minutes);
+        Self::from_total_minutes(local_minutes, Some(offset_minutes))
+    }
+
+    fn local_minutes(self) -> i64 {
+        days_from_civil(self.year, self.month, self.day) * MINUTES_PER_DAY
+            + i64::from(self.hour) * 60
+            + i64::from(self.minute)
+    }
+
+    fn utc_minutes(self) -> i64 {
+        self.local_minutes() - i64::from(self.utc_offset_minutes.unwrap_or(0))
+    }
+
+    fn from_total_minutes(total_minutes: i64, utc_offset_minutes: Option<i16>) -> Self {
+        let days = total_minutes.div_euclid(MINUTES_PER_DAY);
+        let minute_of_day = total_minutes.rem_euclid(MINUTES_PER_DAY);
+        let (year, month, day) = civil_from_days(days);
+        let hour = (minute_of_day / 60) as u8;
+        let minute = (minute_of_day % 60) as u8;
+
+        Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            utc_offset_minutes,
+        }
+    }
+}
+
+impl Ord for MatchDate {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.utc_minutes()
+            .cmp(&other.utc_minutes())
+            .then_with(|| self.year.cmp(&other.year))
+            .then_with(|| self.month.cmp(&other.month))
+            .then_with(|| self.day.cmp(&other.day))
+            .then_with(|| self.hour.cmp(&other.hour))
+            .then_with(|| self.minute.cmp(&other.minute))
+            .then_with(|| self.utc_offset_minutes.cmp(&other.utc_offset_minutes))
+    }
+}
+
+impl PartialOrd for MatchDate {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -42,8 +174,48 @@ impl fmt::Display for MatchDate {
             f,
             "{:04}-{:02}-{:02} {:02}:{:02}",
             self.year, self.month, self.day, self.hour, self.minute
-        )
+        )?;
+
+        if let Some(offset_minutes) = self.utc_offset_minutes {
+            let sign = if offset_minutes < 0 { '-' } else { '+' };
+            let absolute = offset_minutes.unsigned_abs();
+            write!(f, " UTC{sign}{:02}:{:02}", absolute / 60, absolute % 60)?;
+        }
+
+        Ok(())
     }
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+///
+/// Based on Howard Hinnant's `days_from_civil` algorithm.
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let year = i64::from(year) - if month <= 2 { 1 } else { 0 };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let month = i64::from(month);
+    let day = i64::from(day);
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The inverse of [`days_from_civil`].
+fn civil_from_days(days: i64) -> (i32, u8, u8) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_part = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_part + 2) / 5 + 1;
+    let month = month_part + if month_part < 10 { 3 } else { -9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+
+    (year as i32, month as u8, day as u8)
 }
 
 /// The outcome of a match from the point of view of a winner.
@@ -63,6 +235,9 @@ pub enum MatchResult<'a> {
 /// Scores are optional so that scheduled but unplayed fixtures can be stored
 /// in a calendar. A match can also carry a penalty shoot-out result for cup
 /// and knockout competitions; the regular score is what counts for tables.
+///
+/// Venue metadata (city and stadium) is optional and can be added with the
+/// builder methods [`Match::with_city`] and [`Match::with_stadium`].
 #[derive(Debug, Clone)]
 pub struct Match {
     date: Option<MatchDate>,
@@ -71,6 +246,8 @@ pub struct Match {
     home_score: Option<u8>,
     guest_score: Option<u8>,
     penalties: Option<(u8, u8)>,
+    city: Option<String>,
+    stadium: Option<String>,
 }
 
 impl Match {
@@ -94,6 +271,8 @@ impl Match {
             home_score,
             guest_score,
             penalties: None,
+            city: None,
+            stadium: None,
         }
     }
 
@@ -123,6 +302,18 @@ impl Match {
         self
     }
 
+    /// Sets the city where the match is played.
+    pub fn with_city(mut self, city: impl Into<String>) -> Self {
+        self.city = Some(city.into());
+        self
+    }
+
+    /// Sets the stadium where the match is played.
+    pub fn with_stadium(mut self, stadium: impl Into<String>) -> Self {
+        self.stadium = Some(stadium.into());
+        self
+    }
+
     /// The scheduled date and time, if known.
     pub fn date(&self) -> Option<MatchDate> {
         self.date
@@ -149,6 +340,16 @@ impl Match {
     /// The penalty shoot-out score as `(home, guest)`, if there was one.
     pub fn penalties(&self) -> Option<(u8, u8)> {
         self.penalties
+    }
+
+    /// The city where the match is played, if known.
+    pub fn city(&self) -> Option<&str> {
+        self.city.as_deref()
+    }
+
+    /// The stadium where the match is played, if known.
+    pub fn stadium(&self) -> Option<&str> {
+        self.stadium.as_deref()
     }
 
     /// A stable ID in the form `HOME-GUEST`, e.g. `RMA-BAR`.
@@ -278,5 +479,113 @@ mod tests {
         let fixture = Match::unplayed(None, a, b);
 
         assert_eq!(fixture.id(), "A-B");
+    }
+
+    #[test]
+    fn match_date_converts_to_utc() {
+        let venue = MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120);
+        let utc = venue.to_utc();
+
+        assert_eq!(utc.year(), 2012);
+        assert_eq!(utc.month(), 6);
+        assert_eq!(utc.day(), 16);
+        assert_eq!(utc.hour(), 18);
+        assert_eq!(utc.minute(), 45);
+        assert_eq!(utc.utc_offset_minutes(), Some(0));
+    }
+
+    #[test]
+    fn match_date_converts_between_offsets_across_midnight() {
+        let venue = MatchDate::with_utc_offset(2012, 6, 16, 0, 30, 120);
+        let utc = venue.to_utc();
+        let user = venue.to_offset(-300);
+
+        assert_eq!((utc.year(), utc.month(), utc.day()), (2012, 6, 15));
+        assert_eq!((utc.hour(), utc.minute()), (22, 30));
+        assert_eq!((user.year(), user.month(), user.day()), (2012, 6, 15));
+        assert_eq!((user.hour(), user.minute()), (17, 30));
+        assert_eq!(user.utc_offset_minutes(), Some(-300));
+    }
+
+    #[test]
+    fn match_date_conversion_handles_leap_days_and_year_boundaries() {
+        let leap_day = MatchDate::with_utc_offset(2012, 2, 29, 0, 0, 0).to_offset(-300);
+        assert_eq!(
+            (leap_day.year(), leap_day.month(), leap_day.day()),
+            (2012, 2, 28)
+        );
+        assert_eq!((leap_day.hour(), leap_day.minute()), (19, 0));
+
+        let new_year = MatchDate::with_utc_offset(2011, 12, 31, 23, 30, 0).to_offset(60);
+        assert_eq!(
+            (new_year.year(), new_year.month(), new_year.day()),
+            (2012, 1, 1)
+        );
+        assert_eq!((new_year.hour(), new_year.minute()), (0, 30));
+
+        // 1900 was not a leap year.
+        let non_leap_century = MatchDate::with_utc_offset(1900, 3, 1, 0, 0, 0).to_offset(-60);
+        assert_eq!(
+            (
+                non_leap_century.year(),
+                non_leap_century.month(),
+                non_leap_century.day()
+            ),
+            (1900, 2, 28)
+        );
+    }
+
+    #[test]
+    fn match_date_without_offset_is_treated_as_utc_for_conversion() {
+        let local = MatchDate::new(2012, 6, 16, 20, 45);
+        let user = local.to_offset(120);
+
+        assert_eq!(user.hour(), 22);
+        assert_eq!(user.minute(), 45);
+        assert_eq!(user.utc_offset_minutes(), Some(120));
+    }
+
+    #[test]
+    fn match_dates_order_by_utc_instant() {
+        let earlier = MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120);
+        let later = MatchDate::with_utc_offset(2012, 6, 16, 19, 0, 0);
+
+        assert!(earlier < later);
+    }
+
+    #[test]
+    fn match_date_display_includes_known_offset() {
+        assert_eq!(
+            MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120).to_string(),
+            "2012-06-16 20:45 UTC+02:00"
+        );
+        assert_eq!(
+            MatchDate::with_utc_offset(2012, 6, 16, 20, 45, -300).to_string(),
+            "2012-06-16 20:45 UTC-05:00"
+        );
+        assert_eq!(
+            MatchDate::new(2012, 6, 16, 20, 45).to_string(),
+            "2012-06-16 20:45"
+        );
+    }
+
+    #[test]
+    fn match_carries_optional_venue_metadata() {
+        let (a, b) = teams();
+        let fixture = Match::played(None, a, b, 1, 0)
+            .with_city("Wrocław")
+            .with_stadium("Stadion Miejski");
+
+        assert_eq!(fixture.city(), Some("Wrocław"));
+        assert_eq!(fixture.stadium(), Some("Stadion Miejski"));
+    }
+
+    #[test]
+    fn match_venue_metadata_is_optional() {
+        let (a, b) = teams();
+        let fixture = Match::unplayed(None, a, b);
+
+        assert_eq!(fixture.city(), None);
+        assert_eq!(fixture.stadium(), None);
     }
 }
