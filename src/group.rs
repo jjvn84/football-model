@@ -7,6 +7,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::fixture::Match;
+use crate::qualification::{ExactError, ExactOptions, QualificationRules, TeamQualification};
 use crate::ranking::Ranking;
 use crate::table::{Table, TableError};
 use crate::team::{SharedTeam, Team};
@@ -258,6 +259,32 @@ impl Group {
         }
 
         output.push_str(&self.table.to_string());
+        output
+    }
+
+    /// Recalculates the table and returns the conservative qualification
+    /// status of every team.
+    pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
+        self.table.qualify(rules)
+    }
+
+    /// Recalculates the table and returns exact qualification status by
+    /// enumerating the remaining matches within the configured limits.
+    pub fn qualify_exact(
+        &mut self,
+        rules: &QualificationRules,
+        options: ExactOptions,
+    ) -> Result<Vec<TeamQualification>, ExactError> {
+        self.table.qualify_exact(rules, options)
+    }
+
+    /// Recalculates the table and renders the group name followed by a table
+    /// with a qualification-zone column.
+    pub fn render_with_qualification(&mut self, rules: &QualificationRules) -> String {
+        let mut output = String::new();
+        output.push_str(&self.name);
+        output.push_str("\n\n");
+        output.push_str(&rules.render_table(&mut self.table));
         output
     }
 }

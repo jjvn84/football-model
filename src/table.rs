@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::fixture::Match;
+use crate::qualification::{ExactError, ExactOptions, QualificationRules, TeamQualification};
 use crate::ranking::Ranking;
 use crate::team::{SharedTeam, Team};
 
@@ -16,6 +17,7 @@ use crate::team::{SharedTeam, Team};
 #[derive(Debug, Clone)]
 pub struct TableRow {
     team: SharedTeam,
+    position: usize,
     rank: usize,
     played: u32,
     won: u32,
@@ -32,6 +34,7 @@ impl TableRow {
     fn new(team: SharedTeam) -> Self {
         Self {
             team,
+            position: 0,
             rank: 0,
             played: 0,
             won: 0,
@@ -46,6 +49,7 @@ impl TableRow {
     }
 
     fn refresh(&mut self, matches: &[Match]) {
+        self.position = 0;
         self.rank = 0;
         self.played = 0;
         self.won = 0;
@@ -120,6 +124,19 @@ impl TableRow {
     /// The shared team reference used internally.
     pub fn team_shared(&self) -> &SharedTeam {
         &self.team
+    }
+
+    /// The ordinal position in the table (`1..=n`).
+    ///
+    /// Unlike [`rank`](TableRow::rank), which can be shared by teams with
+    /// equal records (e.g. `1, 1, 3`), positions are always unique. This is
+    /// the value used for qualification zones.
+    ///
+    /// Ties that the ranking cannot break are ordered by team ID. If a
+    /// competition uses a playoff for unresolved ties, model it explicitly
+    /// rather than relying on this order.
+    pub fn position(&self) -> usize {
+        self.position
     }
 
     /// The current rank. Teams with mathematically equal records share a rank,
@@ -245,6 +262,14 @@ impl Table {
         Ok(())
     }
 
+    /// Overwrites the score of a match by index. Used by the exact scenario
+    /// search.
+    pub(crate) fn assign_match_score(&mut self, index: usize, home: u8, guest: u8) {
+        if let Some(fixture) = self.matches.get_mut(index) {
+            fixture.assign_score(home, guest);
+        }
+    }
+
     /// Whether a team with the same ID is part of this table.
     pub fn contains_team(&self, team: &Team) -> bool {
         self.rows.iter().any(|row| row.team.id() == team.id())
@@ -321,7 +346,8 @@ impl Table {
             ranks
         };
 
-        for (row, rank) in self.rows.iter_mut().zip(ranks) {
+        for (index, (row, rank)) in self.rows.iter_mut().zip(ranks).enumerate() {
+            row.position = index + 1;
             row.rank = rank;
         }
     }
@@ -330,6 +356,29 @@ impl Table {
     pub fn render(&mut self) -> String {
         self.refresh();
         self.to_string()
+    }
+
+    /// Refreshes the table and returns the conservative qualification status
+    /// of every team.
+    pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
+        self.refresh();
+        rules.qualify_table(self)
+    }
+
+    /// Refreshes the table and returns exact qualification status by
+    /// enumerating the remaining matches within the configured limits.
+    pub fn qualify_exact(
+        &mut self,
+        rules: &QualificationRules,
+        options: ExactOptions,
+    ) -> Result<Vec<TeamQualification>, ExactError> {
+        self.refresh();
+        rules.qualify_table_exact(self, options)
+    }
+
+    /// Refreshes the table and renders it with a qualification-zone column.
+    pub fn render_with_qualification(&mut self, rules: &QualificationRules) -> String {
+        rules.render_table(self)
     }
 }
 
@@ -358,7 +407,7 @@ impl fmt::Display for Table {
             writeln!(
                 f,
                 "{:>3}  {:<team_width$}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}",
-                row.rank,
+                row.position,
                 row.team.name(),
                 row.played,
                 row.won,
@@ -510,6 +559,10 @@ mod tests {
         table.refresh();
 
         assert!(table.rows().iter().all(|row| row.rank() == 1));
+
+        let mut positions: Vec<_> = table.rows().iter().map(|row| row.position()).collect();
+        positions.sort_unstable();
+        assert_eq!(positions, vec![1, 2, 3]);
     }
 
     #[test]

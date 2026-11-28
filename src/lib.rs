@@ -9,6 +9,11 @@
 //! * [`Table`] / [`TableRow`] — calculated standings.
 //! * [`Ranking`] — configurable ranking criteria with successor and child
 //!   (direct-comparison) relations.
+//! * [`QualificationRules`] — maps table positions to qualification slots,
+//!   calculates conservative "assured spot" information, and offers bounded
+//!   exact scenario searches.
+//! * [`BestThirdRules`] — conservative and exact best-third calculations
+//!   across groups.
 //!
 //! # Quick start
 //!
@@ -57,12 +62,17 @@
 
 pub mod fixture;
 pub mod group;
+pub mod qualification;
 pub mod ranking;
 pub mod table;
 pub mod team;
 
 pub use fixture::{Match, MatchDate, MatchResult};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
+pub use qualification::{
+    BestThirdRules, BestThirdStatus, ExactError, ExactOptions, PositionBounds, QualificationRules,
+    QualificationSlot, SlotId, TeamQualification,
+};
 pub use ranking::{Criterion, Ranking, RankingParseError, RankingStrategy};
 pub use table::{Table, TableError, TableRow};
 pub use team::{SharedTeam, Team};

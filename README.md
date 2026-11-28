@@ -27,6 +27,9 @@ those concepts into reusable building blocks.
   - away goals (Champions League knockout ties).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
+- **Qualification slots** with conservative assured/possible calculations,
+  best third-placed teams, and bounded exact scenario searches for both
+  qualification and best-third places.
 
 ## Quick start
 
@@ -127,6 +130,83 @@ let group = Group::parse_cross_table(
 
 assert_eq!(group.matches().len(), 6);
 ```
+
+## Qualification places
+
+Tables can be annotated with qualification slots. Positions are ordinal
+(`1..=n`) and separate from shared ranks, so a fixed number of teams can be
+allocated to each destination:
+
+```rust
+use football_data::{Group, Match, QualificationRules, Ranking, Team};
+
+let mut league = Group::new("demo", "Demo league", Ranking::goals_difference());
+let a = league.add_team(Team::new("A", "Team A"));
+let b = league.add_team(Team::new("B", "Team B"));
+
+league
+    .add_match(Match::played(None, a, b, 2, 0))
+    .unwrap();
+
+let rules = QualificationRules::new()
+    .slot("CL", "Champions League", 1..=1)
+    .slot("REL", "Relegation", 2..=2);
+
+println!("{}", league.render_with_qualification(&rules));
+
+let qualification = league.qualify(&rules);
+assert!(qualification[0].is_guaranteed("CL"));
+```
+
+`TeamQualification` reports conservative best/worst positions, guaranteed
+slots and still-possible slots. The calculation is points-only: it assumes a
+team loses every remaining match and every rival wins every remaining match,
+so it never claims a team is assured when it is not. For tournaments with best
+third-placed teams, `BestThirdRules` provides the corresponding group-spanning
+status.
+
+### Exact scenarios
+
+For small competitions, the remaining matches can be enumerated exactly within
+configured limits:
+
+```rust
+use football_data::ExactOptions;
+
+let options = ExactOptions::default()
+    .with_max_remaining_matches(4)
+    .with_max_goals_per_team(4)
+    .with_max_scenarios(1_000_000);
+
+let exact = league.qualify_exact(&rules, options).unwrap();
+```
+
+The search enumerates every scoreline in `0..=max_goals_per_team` for each
+remaining match, applies it to a copy of the table and records the positions
+actually reached. It is exact within that goal cap and returns
+`ExactError::TooManyRemainingMatches` or `ExactError::TooManyScenarios` when
+the configured limits would be exceeded. A scenario count that does not fit in
+a `u128` is reported as `ExactError::ScenarioCountOverflow`.
+
+### Exact best-third scenarios
+
+The best-third route can also be searched exactly across groups:
+
+```rust
+use football_data::{BestThirdRules, ExactOptions};
+
+let rules = BestThirdRules::new(1);
+let status = rules
+    .status_in_groups_exact(&groups, "A3", ExactOptions::default())
+    .unwrap();
+```
+
+By default, third-placed teams are ranked by points, goal difference and goals
+scored. Use `status_in_groups_exact_with_ranking` to supply another `Ranking`.
+Ties that the ranking cannot break are ordered by team ID, so competitions
+that use a playoff for unresolved ties must model it explicitly. The same
+`ExactOptions` limits and goal cap apply across all groups; tables with fewer
+than three teams cannot contribute a third-placed team and are ignored.
 
 ## Development
 

@@ -168,6 +168,13 @@ impl Match {
         self
     }
 
+    /// Assigns the regular-time score in place. Used by the exact scenario
+    /// search, which repeatedly overwrites the remaining fixtures.
+    pub(crate) fn assign_score(&mut self, home: u8, guest: u8) {
+        self.home_score = Some(home);
+        self.guest_score = Some(guest);
+    }
+
     /// The winner of the match.
     ///
     /// A penalty shoot-out is only used to determine a winner when the
