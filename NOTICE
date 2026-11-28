@@ -1,0 +1,11 @@
+football-data
+Copyright (c) 2026 Juan Vásquez and contributors
+
+This project was inspired by Soccer-Table, an independent Java project by
+Alexander Kriegisch (kriegaex):
+
+  https://github.com/kriegaex/Soccer-Table
+
+football-data is an independent Rust implementation and does not include
+source code from Soccer-Table. Some real-world test fixtures are based on
+sample data from that project.

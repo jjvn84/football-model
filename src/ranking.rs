@@ -1,0 +1,553 @@
+//! Configurable table-ranking criteria.
+//!
+//! This is a Rust implementation of the ranking concepts from
+//! [kriegaex/Soccer-Table](https://github.com/kriegaex/Soccer-Table).
+//!
+//! A ranking is a tree of criteria. Each criterion has an optional *child*
+//! and an optional *successor*:
+//!
+//! * A **successor** is consulted when two rows are still equal after the
+//!   current criterion. Example: points are equal, so compare goal difference.
+//! * A **child** is consulted on a *sub-table* containing only the teams that
+//!   are equal according to the current criterion. This is how direct
+//!   comparison ("head-to-head") works: when two teams have the same points,
+//!   build a mini-table from only their matches and rank them inside it.
+//! * If a criterion has both a child and a successor, the child runs first and
+//!   the successor runs only if the child also reports equality.
+//!
+//! Rankings can be written as a compact strategy string:
+//!
+//! ```
+//! use football_data::Ranking;
+//!
+//! let ranking = Ranking::from_strategy(
+//!     "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor",
+//! )
+//! .unwrap();
+//! ```
+//!
+//! The syntax is the same as in the Java reference implementation:
+//!
+//! ```text
+//! strategy  := term ("," strategy)?
+//! term      := NAME ("(" strategy ")")?
+//! NAME      := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
+//! ```
+
+use std::cmp::Ordering;
+use std::error::Error;
+use std::fmt;
+use std::str::FromStr;
+
+use crate::fixture::Match;
+use crate::table::{Table, TableRow};
+
+/// The Java reference strategy used by e.g. the Spanish Primera División and
+/// the Euro 2012 group stage.
+pub const DIRECT_COMPARISON_STRATEGY: &str =
+    "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor";
+
+/// Like [`DIRECT_COMPARISON_STRATEGY`], but away goals are used in the
+/// head-to-head sub-table instead of goals for.
+pub const DIRECT_COMPARISON_WITH_GOALS_AWAY_STRATEGY: &str =
+    "Points(Points,GoalsDifference,GoalsAway),GoalsDifference,GoalsFor";
+
+/// The German Bundesliga strategy.
+pub const GOALS_DIFFERENCE_STRATEGY: &str =
+    "Points,GoalsDifference,GoalsFor(Points,GoalsDifference,GoalsFor,GoalsAway),GoalsAway";
+
+/// A pure away-goals strategy, as used for two-legged knockout ties.
+pub const GOALS_AWAY_STRATEGY: &str = "Points,GoalsDifference,GoalsAway";
+
+/// A single ranking criterion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Criterion {
+    Points,
+    GoalsDifference,
+    GoalsFor,
+    GoalsAway,
+}
+
+impl Criterion {
+    /// Parses a criterion name as used in strategy strings.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Points" => Some(Self::Points),
+            "GoalsDifference" => Some(Self::GoalsDifference),
+            "GoalsFor" => Some(Self::GoalsFor),
+            "GoalsAway" => Some(Self::GoalsAway),
+            _ => None,
+        }
+    }
+
+    /// The name used in strategy strings.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Points => "Points",
+            Self::GoalsDifference => "GoalsDifference",
+            Self::GoalsFor => "GoalsFor",
+            Self::GoalsAway => "GoalsAway",
+        }
+    }
+}
+
+impl fmt::Display for Criterion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A ranking tree: one criterion plus optional child and successor rankings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ranking {
+    criterion: Criterion,
+    child: Option<Box<Ranking>>,
+    successor: Option<Box<Ranking>>,
+}
+
+impl Ranking {
+    /// Creates a ranking with a single criterion.
+    pub fn new(criterion: Criterion) -> Self {
+        Self {
+            criterion,
+            child: None,
+            successor: None,
+        }
+    }
+
+    /// The criterion applied at this node.
+    pub fn criterion(&self) -> Criterion {
+        self.criterion
+    }
+
+    /// The child ranking used for direct comparison sub-tables.
+    pub fn child(&self) -> Option<&Ranking> {
+        self.child.as_deref()
+    }
+
+    /// The ranking consulted when this criterion reports equality.
+    pub fn successor(&self) -> Option<&Ranking> {
+        self.successor.as_deref()
+    }
+
+    /// Adds/ replaces the child ranking.
+    pub fn with_child(mut self, child: Ranking) -> Self {
+        self.child = Some(Box::new(child));
+        self
+    }
+
+    /// Adds/ replaces the successor ranking.
+    pub fn with_successor(mut self, successor: Ranking) -> Self {
+        self.successor = Some(Box::new(successor));
+        self
+    }
+
+    /// Parses a strategy string such as
+    /// `"Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor"`.
+    pub fn from_strategy(strategy: &str) -> Result<Self, RankingParseError> {
+        let compact: String = strategy.chars().filter(|ch| !ch.is_whitespace()).collect();
+        if compact.is_empty() {
+            return Err(RankingParseError::new("ranking strategy is empty", 0));
+        }
+
+        let mut parser = StrategyParser {
+            input: compact.as_bytes(),
+            position: 0,
+        };
+        let ranking = parser.parse_strategy()?;
+        if parser.position != parser.input.len() {
+            return Err(RankingParseError::new(
+                format!("unexpected trailing input at byte {}", parser.position),
+                parser.position,
+            ));
+        }
+        Ok(ranking)
+    }
+
+    /// The default "direct comparison" strategy.
+    pub fn direct_comparison() -> Self {
+        Self::from_strategy(DIRECT_COMPARISON_STRATEGY)
+            .expect("built-in DIRECT_COMPARISON_STRATEGY must be valid")
+    }
+
+    /// Direct comparison in which head-to-head away goals break ties.
+    pub fn direct_comparison_with_goals_away() -> Self {
+        Self::from_strategy(DIRECT_COMPARISON_WITH_GOALS_AWAY_STRATEGY)
+            .expect("built-in DIRECT_COMPARISON_WITH_GOALS_AWAY_STRATEGY must be valid")
+    }
+
+    /// The Bundesliga strategy (overall goal difference first).
+    pub fn goals_difference() -> Self {
+        Self::from_strategy(GOALS_DIFFERENCE_STRATEGY)
+            .expect("built-in GOALS_DIFFERENCE_STRATEGY must be valid")
+    }
+
+    /// The away-goals strategy.
+    pub fn goals_away() -> Self {
+        Self::from_strategy(GOALS_AWAY_STRATEGY)
+            .expect("built-in GOALS_AWAY_STRATEGY must be valid")
+    }
+
+    /// Compares two table rows using this ranking.
+    ///
+    /// The `rows` and `matches` arguments describe the table the rows belong
+    /// to. They are needed because a child criterion may construct a
+    /// sub-table from the matches between tied teams.
+    pub fn compare_rows(
+        &self,
+        rows: &[TableRow],
+        matches: &[Match],
+        row1: &TableRow,
+        row2: &TableRow,
+    ) -> Ordering {
+        let value1 = self.comparison_value(row1);
+        let value2 = self.comparison_value(row2);
+
+        match value1.cmp(&value2) {
+            Ordering::Equal => {}
+            ordering => return ordering,
+        }
+
+        if let Some(child) = &self.child {
+            let mut sub_table = Table::new(child.as_ref().clone());
+
+            for row in rows
+                .iter()
+                .filter(|row| self.comparison_value(row) == value1)
+            {
+                sub_table.add_team(row.team_shared().clone());
+            }
+
+            for fixture in matches {
+                if sub_table.contains_team(fixture.home_team())
+                    && sub_table.contains_team(fixture.guest_team())
+                {
+                    let result = sub_table.add_match(fixture.clone());
+                    debug_assert!(
+                        result.is_ok(),
+                        "match between teams present in sub-table must be valid"
+                    );
+                }
+            }
+
+            sub_table.refresh();
+
+            if let (Some(sub_row1), Some(sub_row2)) = (
+                sub_table.row_by_id(row1.team().id()),
+                sub_table.row_by_id(row2.team().id()),
+            ) {
+                let result =
+                    child.compare_rows(sub_table.rows(), sub_table.matches(), sub_row1, sub_row2);
+                if result != Ordering::Equal {
+                    return result;
+                }
+            }
+        }
+
+        if let Some(successor) = &self.successor {
+            return successor.compare_rows(rows, matches, row1, row2);
+        }
+
+        Ordering::Equal
+    }
+
+    /// The Java implementation returns negative values so that a smaller value
+    /// means a higher rank. We keep that convention to make the mapping from
+    /// the reference implementation obvious.
+    fn comparison_value(&self, row: &TableRow) -> i64 {
+        match self.criterion {
+            Criterion::Points => -(row.points() as i64),
+            Criterion::GoalsDifference => -(row.goals_difference() as i64),
+            Criterion::GoalsFor => -(row.goals_for() as i64),
+            Criterion::GoalsAway => -(row.goals_away() as i64),
+        }
+    }
+}
+
+impl FromStr for Ranking {
+    type Err = RankingParseError;
+
+    fn from_str(strategy: &str) -> Result<Self, Self::Err> {
+        Self::from_strategy(strategy)
+    }
+}
+
+/// A named ranking strategy, including the aliases from the Java project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RankingStrategy {
+    DirectComparison,
+    DirectComparisonWithGoalsAway,
+    GoalsDifference,
+    GoalsAway,
+    Euro2012,
+    PrimeraDivision,
+    Bundesliga,
+    ChampionsLeagueGroup,
+    ChampionsLeagueKnockout,
+}
+
+impl RankingStrategy {
+    /// Builds a fresh [`Ranking`] for this strategy.
+    pub fn ranking(self) -> Ranking {
+        match self {
+            Self::DirectComparison | Self::Euro2012 | Self::PrimeraDivision => {
+                Ranking::direct_comparison()
+            }
+            Self::DirectComparisonWithGoalsAway | Self::ChampionsLeagueGroup => {
+                Ranking::direct_comparison_with_goals_away()
+            }
+            Self::GoalsDifference | Self::Bundesliga => Ranking::goals_difference(),
+            Self::GoalsAway | Self::ChampionsLeagueKnockout => Ranking::goals_away(),
+        }
+    }
+}
+
+impl FromStr for RankingStrategy {
+    type Err = RankingParseError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().as_str() {
+            "direct_comparison" | "directcomparison" => Ok(Self::DirectComparison),
+            "direct_comparison_with_goals_away" | "directcomparisonwithgoalsaway" => {
+                Ok(Self::DirectComparisonWithGoalsAway)
+            }
+            "goals_difference" | "goalsdifference" => Ok(Self::GoalsDifference),
+            "goals_away" | "goalsaway" => Ok(Self::GoalsAway),
+            "euro_2012" | "euro2012" => Ok(Self::Euro2012),
+            "primera_division" | "primeradivision" => Ok(Self::PrimeraDivision),
+            "bundesliga" => Ok(Self::Bundesliga),
+            "champions_league_group" | "championsleaguegroup" => Ok(Self::ChampionsLeagueGroup),
+            "champions_league_ko"
+            | "championsleagueko"
+            | "champions_league_knockout"
+            | "championsleagueknockout" => Ok(Self::ChampionsLeagueKnockout),
+            _ => Err(RankingParseError::new(
+                format!("unknown ranking strategy \"{value}\""),
+                0,
+            )),
+        }
+    }
+}
+
+impl fmt::Display for RankingStrategy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::DirectComparison => "DIRECT_COMPARISON",
+            Self::DirectComparisonWithGoalsAway => "DIRECT_COMPARISON_WITH_GOALS_AWAY",
+            Self::GoalsDifference => "GOALS_DIFFERENCE",
+            Self::GoalsAway => "GOALS_AWAY",
+            Self::Euro2012 => "EURO_2012",
+            Self::PrimeraDivision => "PRIMERA_DIVISION",
+            Self::Bundesliga => "BUNDESLIGA",
+            Self::ChampionsLeagueGroup => "CHAMPIONS_LEAGUE_GROUP",
+            Self::ChampionsLeagueKnockout => "CHAMPIONS_LEAGUE_KO",
+        };
+        f.write_str(name)
+    }
+}
+
+/// Error produced when a ranking strategy string cannot be parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankingParseError {
+    message: String,
+    position: usize,
+}
+
+impl RankingParseError {
+    fn new(message: impl Into<String>, position: usize) -> Self {
+        Self {
+            message: message.into(),
+            position,
+        }
+    }
+
+    /// Byte position in the compacted strategy string where parsing failed.
+    pub fn position(&self) -> usize {
+        self.position
+    }
+}
+
+impl fmt::Display for RankingParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (at position {})", self.message, self.position)
+    }
+}
+
+impl Error for RankingParseError {}
+
+struct StrategyParser<'a> {
+    input: &'a [u8],
+    position: usize,
+}
+
+impl<'a> StrategyParser<'a> {
+    fn parse_strategy(&mut self) -> Result<Ranking, RankingParseError> {
+        let mut ranking = self.parse_term()?;
+
+        if self.consume(b',') {
+            let successor = self.parse_strategy()?;
+            ranking.successor = Some(Box::new(successor));
+        }
+
+        Ok(ranking)
+    }
+
+    fn parse_term(&mut self) -> Result<Ranking, RankingParseError> {
+        let start = self.position;
+        while self.peek().is_some_and(|byte| byte.is_ascii_alphabetic()) {
+            self.position += 1;
+        }
+
+        if self.position == start {
+            return Err(RankingParseError::new(
+                "expected a criterion name",
+                self.position,
+            ));
+        }
+
+        let name = std::str::from_utf8(&self.input[start..self.position])
+            .expect("parser only consumes ASCII alphabetic bytes");
+        let criterion = Criterion::from_name(name).ok_or_else(|| {
+            RankingParseError::new(format!("unknown criterion \"{name}\""), start)
+        })?;
+
+        let mut ranking = Ranking::new(criterion);
+
+        if self.consume(b'(') {
+            let child = self.parse_strategy()?;
+            self.expect(b')')?;
+            ranking.child = Some(Box::new(child));
+        }
+
+        Ok(ranking)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.input.get(self.position).copied()
+    }
+
+    fn consume(&mut self, expected: u8) -> bool {
+        if self.peek() == Some(expected) {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, expected: u8) -> Result<(), RankingParseError> {
+        if self.consume(expected) {
+            Ok(())
+        } else {
+            Err(RankingParseError::new(
+                format!("expected '{}'", expected as char),
+                self.position,
+            ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_criterion() {
+        let ranking = Ranking::from_strategy("Points").unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+        assert!(ranking.child().is_none());
+        assert!(ranking.successor().is_none());
+    }
+
+    #[test]
+    fn parses_successor_chain() {
+        let ranking = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+        let successor = ranking.successor().unwrap();
+        assert_eq!(successor.criterion(), Criterion::GoalsDifference);
+        let successor = successor.successor().unwrap();
+        assert_eq!(successor.criterion(), Criterion::GoalsFor);
+        assert!(successor.successor().is_none());
+    }
+
+    #[test]
+    fn parses_child_chain() {
+        let ranking = Ranking::from_strategy(
+            "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor",
+        )
+        .unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+
+        let child = ranking.child().unwrap();
+        assert_eq!(child.criterion(), Criterion::Points);
+        assert_eq!(
+            child.successor().unwrap().criterion(),
+            Criterion::GoalsDifference
+        );
+
+        assert_eq!(
+            ranking.successor().unwrap().criterion(),
+            Criterion::GoalsDifference
+        );
+    }
+
+    #[test]
+    fn can_be_parsed_with_from_str() {
+        let ranking: Ranking = "Points,GoalsFor".parse().unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+        assert_eq!(
+            ranking.successor().unwrap().criterion(),
+            Criterion::GoalsFor
+        );
+    }
+
+    #[test]
+    fn ignores_spaces() {
+        let ranking =
+            Ranking::from_strategy(" Points ( Points, GoalsDifference ), GoalsFor ").unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+        assert_eq!(ranking.child().unwrap().criterion(), Criterion::Points);
+        assert_eq!(
+            ranking.successor().unwrap().criterion(),
+            Criterion::GoalsFor
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_criteria() {
+        let error = Ranking::from_strategy("Magic").unwrap_err();
+
+        assert!(error.to_string().contains("unknown criterion"));
+    }
+
+    #[test]
+    fn rejects_missing_closing_parenthesis() {
+        let error = Ranking::from_strategy("Points(Points,GoalsFor").unwrap_err();
+
+        assert!(error.to_string().contains("expected ')'"));
+    }
+
+    #[test]
+    fn named_strategies_map_to_the_expected_trees() {
+        assert_eq!(
+            RankingStrategy::Euro2012.ranking(),
+            Ranking::direct_comparison()
+        );
+        assert_eq!(
+            RankingStrategy::Bundesliga.ranking(),
+            Ranking::goals_difference()
+        );
+        assert_eq!(
+            "CHAMPIONS_LEAGUE_GROUP"
+                .parse::<RankingStrategy>()
+                .unwrap()
+                .ranking(),
+            Ranking::direct_comparison_with_goals_away()
+        );
+    }
+}

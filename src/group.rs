@@ -1,0 +1,389 @@
+//! Groups and leagues: a set of teams, their matches and the resulting table.
+//!
+//! The Java reference project calls this concept `Group`. It works equally
+//! well for a tournament group and for a league.
+
+use std::error::Error;
+use std::fmt;
+
+use crate::fixture::Match;
+use crate::ranking::Ranking;
+use crate::table::{Table, TableError};
+use crate::team::{SharedTeam, Team};
+
+/// A group or league.
+///
+/// A group owns its team list, its matches and a [`Table`]. Adding a match
+/// through [`add_match`](Group::add_match) refreshes the table automatically.
+#[derive(Debug, Clone)]
+pub struct Group {
+    id: String,
+    name: String,
+    teams: Vec<SharedTeam>,
+    matches: Vec<Match>,
+    table: Table,
+}
+
+impl Group {
+    /// Creates an empty group/league with a ranking strategy.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, ranking: Ranking) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            teams: Vec::new(),
+            matches: Vec::new(),
+            table: Table::new(ranking),
+        }
+    }
+
+    /// The unique group/league ID.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The display name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Adds a team and returns its shared handle.
+    ///
+    /// If a team with the same ID already exists, the existing team is
+    /// returned and the name is left untouched.
+    pub fn add_team<T>(&mut self, team: T) -> SharedTeam
+    where
+        T: Into<SharedTeam>,
+    {
+        let team = team.into();
+
+        if let Some(existing) = self
+            .teams
+            .iter()
+            .find(|existing| existing.id() == team.id())
+        {
+            return existing.clone();
+        }
+
+        self.teams.push(team.clone());
+        self.table.add_team(team.clone());
+        team
+    }
+
+    /// Looks up a team by ID and returns a shared handle.
+    pub fn team_shared(&self, id: &str) -> Option<SharedTeam> {
+        self.teams.iter().find(|team| team.id() == id).cloned()
+    }
+
+    /// Looks up a team by ID without cloning the shared handle.
+    pub fn team(&self, id: &str) -> Option<&Team> {
+        self.teams
+            .iter()
+            .find(|team| team.id() == id)
+            .map(|team| team.as_ref())
+    }
+
+    /// All teams in insertion order.
+    pub fn teams(&self) -> &[SharedTeam] {
+        &self.teams
+    }
+
+    /// All matches in insertion order.
+    pub fn matches(&self) -> &[Match] {
+        &self.matches
+    }
+
+    /// The current table.
+    pub fn table(&self) -> &Table {
+        &self.table
+    }
+
+    /// Recalculates the table.
+    pub fn refresh(&mut self) {
+        self.table.refresh();
+    }
+
+    /// Adds a match and refreshes the table.
+    ///
+    /// Both teams must already be part of the group.
+    pub fn add_match(&mut self, fixture: Match) -> Result<(), TableError> {
+        self.push_match(fixture)?;
+        self.table.refresh();
+        Ok(())
+    }
+
+    /// Adds a match without recalculating the table. Useful for bulk
+    /// operations such as cross-table parsing.
+    fn push_match(&mut self, fixture: Match) -> Result<(), TableError> {
+        self.table.add_match(fixture.clone())?;
+        self.matches.push(fixture);
+        Ok(())
+    }
+
+    /// Parses a cross-table, i.e. one row per team with that team's home
+    /// results against every other team.
+    ///
+    /// The format is the same as in the Java reference implementation:
+    ///
+    /// ```text
+    /// Team A,---,3,0,2,1
+    /// Team B,1,2,---,2,2
+    /// Team C,0,1,2,3,---
+    /// ```
+    ///
+    /// Each normal cell consists of two numbers: the home team's goals and
+    /// the guest team's goals. The diagonal is a dummy token such as `---`.
+    /// Cross-tables do not contain dates, so the generated matches have no
+    /// date.
+    pub fn parse_cross_table(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        raw_data: &str,
+        ranking: Ranking,
+    ) -> Result<Self, CrossTableError> {
+        let lines: Vec<&str> = raw_data
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        if lines.is_empty() {
+            return Err(CrossTableError::Empty);
+        }
+
+        let mut group = Self::new(id, name, ranking);
+
+        // Determine teams from the first column.
+        for (index, line) in lines.iter().enumerate() {
+            let team_name = line.split(',').next().unwrap_or("").trim();
+            if team_name.is_empty() {
+                return Err(CrossTableError::EmptyTeamName { line: index + 1 });
+            }
+            group.add_team(Team::new(team_name, team_name));
+        }
+
+        let teams = group.teams.clone();
+        let expected_tokens = teams.len() * 2;
+
+        // Parse the match results.
+        for (row_index, line) in lines.iter().enumerate() {
+            let tokens: Vec<&str> = line.split(',').map(str::trim).collect();
+            if tokens.len() != expected_tokens {
+                return Err(CrossTableError::InvalidColumnCount {
+                    line: row_index + 1,
+                    expected: expected_tokens,
+                    found: tokens.len(),
+                });
+            }
+
+            let home_team = teams[row_index].clone();
+            let mut token_index = 1;
+
+            for (column_index, guest_team) in teams.iter().enumerate() {
+                if row_index == column_index {
+                    // Dummy value such as "---"; no team plays itself.
+                    token_index += 1;
+                    continue;
+                }
+
+                let home_score = parse_score(tokens[token_index], row_index + 1, column_index + 1)?;
+                let guest_score =
+                    parse_score(tokens[token_index + 1], row_index + 1, column_index + 1)?;
+                token_index += 2;
+
+                group.push_match(Match::played(
+                    None,
+                    home_team.clone(),
+                    guest_team.clone(),
+                    home_score,
+                    guest_score,
+                ))?;
+            }
+        }
+
+        group.refresh();
+        Ok(group)
+    }
+
+    /// Refreshes the table and returns the group name followed by the table.
+    pub fn render(&mut self) -> String {
+        self.render_with(GroupRenderOptions::default())
+    }
+
+    /// Refreshes the table and renders the group with optional teams and
+    /// match list.
+    pub fn render_with(&mut self, options: GroupRenderOptions) -> String {
+        self.table.refresh();
+        let mut output = String::new();
+
+        output.push_str(&self.name);
+        output.push_str("\n\n");
+
+        if options.show_teams {
+            for team in &self.teams {
+                output.push_str(&format!("  {} ({})\n", team.name(), team.id()));
+            }
+            output.push('\n');
+        }
+
+        if options.show_matches {
+            for fixture in &self.matches {
+                match fixture.score() {
+                    Some((home_score, guest_score)) => {
+                        output.push_str(&format!(
+                            "  {:<16}  {:<12}  -  {:<12}  {:>2} : {:>2}\n",
+                            fixture
+                                .date()
+                                .map(|date| date.to_string())
+                                .unwrap_or_default(),
+                            fixture.home_team().name(),
+                            fixture.guest_team().name(),
+                            home_score,
+                            guest_score,
+                        ));
+                    }
+                    None => {
+                        output.push_str(&format!(
+                            "  {:<16}  {:<12}  -  {:<12}\n",
+                            fixture
+                                .date()
+                                .map(|date| date.to_string())
+                                .unwrap_or_default(),
+                            fixture.home_team().name(),
+                            fixture.guest_team().name(),
+                        ));
+                    }
+                }
+            }
+            output.push('\n');
+        }
+
+        output.push_str(&self.table.to_string());
+        output
+    }
+}
+
+impl fmt::Display for Group {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}", self.name)?;
+        writeln!(f)?;
+        write!(f, "{}", self.table)
+    }
+}
+
+/// Options for [`Group::render_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupRenderOptions {
+    /// Show the team list before the table.
+    pub show_teams: bool,
+    /// Show all matches before the table.
+    pub show_matches: bool,
+}
+
+fn parse_score(token: &str, line: usize, column: usize) -> Result<u8, CrossTableError> {
+    token
+        .parse::<u8>()
+        .map_err(|_| CrossTableError::InvalidScore {
+            line,
+            column,
+            value: token.to_owned(),
+        })
+}
+
+/// Error returned while parsing a cross-table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrossTableError {
+    Empty,
+    EmptyTeamName {
+        line: usize,
+    },
+    InvalidColumnCount {
+        line: usize,
+        expected: usize,
+        found: usize,
+    },
+    InvalidScore {
+        line: usize,
+        column: usize,
+        value: String,
+    },
+    Table(TableError),
+}
+
+impl fmt::Display for CrossTableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("cross-table is empty"),
+            Self::EmptyTeamName { line } => {
+                write!(f, "line {line}: team name is empty")
+            }
+            Self::InvalidColumnCount {
+                line,
+                expected,
+                found,
+            } => write!(f, "line {line}: expected {expected} columns, found {found}"),
+            Self::InvalidScore {
+                line,
+                column,
+                value,
+            } => write!(
+                f,
+                "line {line}, column {column}: \"{value}\" is not a valid score"
+            ),
+            Self::Table(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for CrossTableError {}
+
+impl From<TableError> for CrossTableError {
+    fn from(error: TableError) -> Self {
+        Self::Table(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_small_cross_table() {
+        let raw_data = "\
+            Team A,---,3,0,2,1\n\
+            Team B,1,2,---,2,2\n\
+            Team C,0,1,2,3,---";
+
+        let group =
+            Group::parse_cross_table("test", "Test group", raw_data, Ranking::direct_comparison())
+                .unwrap();
+
+        assert_eq!(group.teams().len(), 3);
+        assert_eq!(group.matches().len(), 6);
+
+        let table = group.table();
+        let row_a = table.row_by_id("Team A").unwrap();
+        let row_b = table.row_by_id("Team B").unwrap();
+        let row_c = table.row_by_id("Team C").unwrap();
+
+        // A wins all four matches: 3-0 and 1-2 against B, 2-1 and 0-1 against C.
+        assert_eq!(row_a.points(), 12);
+        assert_eq!(row_a.goals_for(), 8);
+        assert_eq!(row_a.goals_against(), 2);
+
+        // B: two defeats against A, a draw and a win against C.
+        assert_eq!(row_b.points(), 4);
+
+        // C: two defeats against A, a draw and a defeat against B.
+        assert_eq!(row_c.points(), 1);
+    }
+
+    #[test]
+    fn rejects_malformed_cross_tables() {
+        let raw_data = "Team A,---,3\nTeam B,1,2";
+        let error =
+            Group::parse_cross_table("broken", "Broken", raw_data, Ranking::direct_comparison())
+                .unwrap_err();
+
+        assert!(matches!(error, CrossTableError::InvalidColumnCount { .. }));
+    }
+}
