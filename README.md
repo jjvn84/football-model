@@ -22,10 +22,13 @@ those concepts into reusable building blocks.
   - a *child* runs on a sub-table of the tied teams only, which implements
     direct comparison / head-to-head rules.
 - **Built-in strategies**:
-  - direct comparison (Primera División, Euro 2012),
-  - direct comparison with head-to-head away goals (Champions League groups),
-  - overall goal difference (Bundesliga),
-  - away goals (Champions League knockout ties).
+  - direct comparison (Primera División, Euro 2024),
+  - direct comparison with head-to-head away goals (competitions that still use
+    away goals),
+  - overall goal difference with Bundesliga head-to-head rules (Bundesliga),
+  - Champions League league phase (points, goal difference, goals scored,
+    away goals, wins and away wins),
+  - pure away goals (competitions that still use them).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
 - **Qualification slots** with conservative assured/possible calculations,
@@ -60,22 +63,22 @@ metadata, and a ranking selected by named strategy:
 ```rust
 use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
 
-let mut group = Group::new("A", "Group A", RankingStrategy::Euro2012.ranking());
-let cze = group.add_team(Team::new("CZE", "Czech Republic"));
-let pol = group.add_team(Team::new("POL", "Poland"));
+let mut group = Group::new("A", "Group A", RankingStrategy::Euro2024.ranking());
+let ger = group.add_team(Team::new("GER", "Germany"));
+let sco = group.add_team(Team::new("SCO", "Scotland"));
 
-let kick_off = MatchDate::with_utc_offset(2012, 6, 16, 20, 45, 120);
+let kick_off = MatchDate::with_utc_offset(2024, 6, 14, 21, 0, 120);
 
 group
     .add_match(
-        Match::played(Some(kick_off), cze, pol, 1, 0)
-            .with_city("Wrocław")
-            .with_stadium("Stadion Miejski"),
+        Match::played(Some(kick_off), ger, sco, 5, 1)
+            .with_city("Munich")
+            .with_stadium("Allianz Arena"),
     )
     .unwrap();
 
-assert_eq!(kick_off.to_utc().hour(), 18);
-assert_eq!(kick_off.to_offset(-300).hour(), 13);
+assert_eq!(kick_off.to_utc().hour(), 19);
+assert_eq!(kick_off.to_offset(-300).hour(), 14);
 ```
 
 `MatchDate` keeps the venue's wall-clock time and an optional UTC offset. Dates
@@ -113,6 +116,7 @@ The grammar is:
 strategy := term ("," strategy)?
 term     := NAME ("(" strategy ")")?
 NAME     := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
+          | "Wins" | "AwayWins"
 ```
 
 A criterion with a child builds a sub-table containing only the teams that are
@@ -120,6 +124,14 @@ equal on that criterion. For example, in
 `Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor`, teams tied
 on points are first compared inside a mini-table made from their mutual
 matches. Only if they are still equal does the overall goal difference apply.
+
+`Euro2024` and `PrimeraDivision` both use that direct-comparison tree.
+`Bundesliga` compares overall goal difference and goals scored before applying
+head-to-head rules and overall away goals. `ChampionsLeagueLeaguePhase` applies
+the league-phase criteria that can be computed from a table: points, goal
+difference, goals scored, away goals, wins and away wins. Criteria that need
+data outside a table—such as opponent records, disciplinary points and club
+coefficients—are left to the caller.
 
 ## Cross-tables
 

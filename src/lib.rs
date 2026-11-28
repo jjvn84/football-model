@@ -71,8 +71,9 @@
 //! ```
 //! use football_data::{Ranking, RankingStrategy};
 //!
-//! // Built-in name:
+//! // Built-in names:
 //! let primera_division = RankingStrategy::PrimeraDivision.ranking();
+//! let euro_2024 = RankingStrategy::Euro2024.ranking();
 //!
 //! // Or write a custom strategy using the compact syntax:
 //! let custom = Ranking::from_strategy(
@@ -81,6 +82,7 @@
 //! .unwrap();
 //!
 //! assert_eq!(primera_division, custom);
+//! assert_eq!(euro_2024, custom);
 //! ```
 //!
 //! # Acknowledgements

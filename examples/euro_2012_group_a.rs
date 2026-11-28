@@ -1,5 +1,8 @@
 //! Prints the final Euro 2012 Group A table.
 //!
+//! The direct-comparison strategy used here is also the one used by the Euro
+//! 2024 group stage.
+//!
 //! Run with:
 //!
 //! ```sh
@@ -34,7 +37,7 @@ fn main() {
     let mut group = Group::new(
         "A",
         "Euro 2012 - Group A",
-        RankingStrategy::Euro2012.ranking(),
+        RankingStrategy::DirectComparison.ranking(),
     );
 
     for (id, name) in [

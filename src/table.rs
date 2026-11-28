@@ -13,7 +13,8 @@ use crate::team::{SharedTeam, Team};
 ///
 /// Rows are recalculated by [`Table::refresh`]. The Java reference
 /// implementation exposes the same statistics with slightly shorter names:
-/// `Pld`, `W`, `D`, `L`, `GF`, `GA`, `GD`, `GW`, `Pts`.
+/// `Pld`, `W`, `D`, `L`, `GF`, `GA`, `GD`, `GW`, `Pts`. Away wins are an
+/// additional statistic used by the Champions League league-phase ranking.
 #[derive(Debug, Clone)]
 pub struct TableRow {
     team: SharedTeam,
@@ -27,6 +28,7 @@ pub struct TableRow {
     goals_against: u32,
     goals_difference: i32,
     goals_away: u32,
+    wins_away: u32,
     points: u32,
 }
 
@@ -44,6 +46,7 @@ impl TableRow {
             goals_against: 0,
             goals_difference: 0,
             goals_away: 0,
+            wins_away: 0,
             points: 0,
         }
     }
@@ -59,6 +62,7 @@ impl TableRow {
         self.goals_against = 0;
         self.goals_difference = 0;
         self.goals_away = 0;
+        self.wins_away = 0;
         self.points = 0;
 
         for fixture in matches {
@@ -100,6 +104,7 @@ impl TableRow {
                 match guest_score.cmp(&home_score) {
                     Ordering::Greater => {
                         self.won += 1;
+                        self.wins_away += 1;
                         self.points += 3;
                     }
                     Ordering::Equal => {
@@ -153,6 +158,11 @@ impl TableRow {
     /// Matches won.
     pub fn won(&self) -> u32 {
         self.won
+    }
+
+    /// Matches won away from home.
+    pub fn wins_away(&self) -> u32 {
+        self.wins_away
     }
 
     /// Matches drawn.
@@ -489,6 +499,69 @@ mod tests {
 
         assert_eq!(row_a.rank(), 1);
         assert_eq!(row_b.rank(), 2);
+    }
+
+    #[test]
+    fn counts_away_wins() {
+        let a = team("A");
+        let b = team("B");
+
+        let mut table = Table::new(Ranking::goals_difference());
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        table
+            .add_match(Match::played(None, a.clone(), b.clone(), 0, 1))
+            .unwrap();
+        table
+            .add_match(Match::played(None, b.clone(), a.clone(), 2, 1))
+            .unwrap();
+        table.refresh();
+
+        assert_eq!(table.row_by_id("A").unwrap().wins_away(), 0);
+        assert_eq!(table.row_by_id("B").unwrap().wins_away(), 1);
+        assert_eq!(table.row_by_id("B").unwrap().won(), 2);
+    }
+
+    #[test]
+    fn champions_league_league_phase_uses_wins_after_away_goals() {
+        let a = team("A");
+        let b = team("B");
+        let c = team("C");
+        let d = team("D");
+
+        let mut table = Table::new(Ranking::champions_league_league_phase());
+        for team in [a.clone(), b.clone(), c.clone(), d.clone()] {
+            table.add_team(team);
+        }
+
+        for (home, guest, home_score, guest_score) in [
+            (a.clone(), c.clone(), 2, 0),
+            (d.clone(), a.clone(), 0, 1),
+            (a.clone(), d.clone(), 0, 1),
+            (c.clone(), a.clone(), 1, 0),
+            (b.clone(), c.clone(), 1, 0),
+            (d.clone(), b.clone(), 0, 0),
+            (b.clone(), d.clone(), 1, 1),
+            (c.clone(), b.clone(), 1, 1),
+        ] {
+            table
+                .add_match(Match::played(None, home, guest, home_score, guest_score))
+                .unwrap();
+        }
+        table.refresh();
+
+        let row_a = table.row_by_id("A").unwrap();
+        let row_b = table.row_by_id("B").unwrap();
+
+        assert_eq!(row_a.points(), row_b.points());
+        assert_eq!(row_a.goals_difference(), row_b.goals_difference());
+        assert_eq!(row_a.goals_for(), row_b.goals_for());
+        assert_eq!(row_a.goals_away(), row_b.goals_away());
+        assert!(row_a.won() > row_b.won());
+        assert!(
+            row_a.rank() < row_b.rank(),
+            "the team with more wins must rank higher once the earlier criteria are equal"
+        );
     }
 
     #[test]

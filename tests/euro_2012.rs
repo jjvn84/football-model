@@ -3,6 +3,8 @@
 //! These are the same groups used by the Java reference project. They exercise
 //! the `Group` API, explicit match dates and the direct-comparison ranking
 //! strategy (Greece/Russia and Ukraine/Sweden are separated by head-to-head).
+//! The same strategy is used by the Euro 2024 group stage and the Spanish
+//! Primera División.
 
 use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
 
@@ -29,7 +31,7 @@ fn add_match(
 }
 
 fn group_a() -> Group {
-    let mut group = Group::new("A", "Group A", RankingStrategy::Euro2012.ranking());
+    let mut group = Group::new("A", "Group A", RankingStrategy::DirectComparison.ranking());
 
     for (id, name) in [
         ("CZE", "Czech Republic"),
@@ -93,7 +95,7 @@ fn group_a() -> Group {
 }
 
 fn group_b() -> Group {
-    let mut group = Group::new("B", "Group B", RankingStrategy::Euro2012.ranking());
+    let mut group = Group::new("B", "Group B", RankingStrategy::DirectComparison.ranking());
 
     for (id, name) in [
         ("DEN", "Denmark"),
@@ -157,7 +159,7 @@ fn group_b() -> Group {
 }
 
 fn group_c() -> Group {
-    let mut group = Group::new("C", "Group C", RankingStrategy::Euro2012.ranking());
+    let mut group = Group::new("C", "Group C", RankingStrategy::DirectComparison.ranking());
 
     for (id, name) in [
         ("CRO", "Croatia"),
@@ -221,7 +223,7 @@ fn group_c() -> Group {
 }
 
 fn group_d() -> Group {
-    let mut group = Group::new("D", "Group D", RankingStrategy::Euro2012.ranking());
+    let mut group = Group::new("D", "Group D", RankingStrategy::DirectComparison.ranking());
 
     for (id, name) in [
         ("ENG", "England"),

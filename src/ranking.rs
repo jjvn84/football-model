@@ -32,7 +32,13 @@
 //! strategy  := term ("," strategy)?
 //! term      := NAME ("(" strategy ")")?
 //! NAME      := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
+//!            | "Wins" | "AwayWins"
 //! ```
+//!
+//! The built-in strategies cover the criteria that the ranking engine can
+//! compute from table rows. Competition-specific criteria such as disciplinary
+//! points, opponent records, club coefficients or playoffs are not modelled;
+//! apply those externally after ranking with the supported criteria.
 
 use std::cmp::Ordering;
 use std::error::Error;
@@ -42,22 +48,51 @@ use std::str::FromStr;
 use crate::fixture::Match;
 use crate::table::{Table, TableRow};
 
-/// The Java reference strategy used by e.g. the Spanish Primera División and
-/// the Euro 2012 group stage.
+/// The direct-comparison strategy used by e.g. the Spanish Primera División
+/// and the UEFA Euro 2024 group stage.
+///
+/// Teams tied on points are compared in a sub-table of their mutual matches
+/// (points, goal difference, goals scored). Overall goal difference and goals
+/// scored follow. The sub-table contains every team tied on the parent
+/// criterion; re-applying the head-to-head criteria to a smaller subset (as
+/// Euro 2024 does when a three-way tie is only partially broken) is not
+/// modelled separately. Competitions that only apply direct comparison after
+/// all mutual matches have been played must ensure those matches are present.
 pub const DIRECT_COMPARISON_STRATEGY: &str =
     "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor";
 
 /// Like [`DIRECT_COMPARISON_STRATEGY`], but away goals are used in the
 /// head-to-head sub-table instead of goals for.
+///
+/// UEFA abolished away goals in its club competitions from 2021–22, but some
+/// CAF and CONCACAF competitions still use them.
 pub const DIRECT_COMPARISON_WITH_GOALS_AWAY_STRATEGY: &str =
     "Points(Points,GoalsDifference,GoalsAway),GoalsDifference,GoalsFor";
 
-/// The German Bundesliga strategy.
+/// The German Bundesliga strategy: points, overall goal difference, goals
+/// scored, head-to-head aggregate (points, goal difference, goals scored and
+/// away goals), then overall away goals.
+///
+/// The head-to-head criteria apply only once all home-and-away matches between
+/// the tied teams have been played; ensure those matches are present.
 pub const GOALS_DIFFERENCE_STRATEGY: &str =
     "Points,GoalsDifference,GoalsFor(Points,GoalsDifference,GoalsFor,GoalsAway),GoalsAway";
 
-/// A pure away-goals strategy, as used for two-legged knockout ties.
+/// A pure away-goals strategy.
+///
+/// UEFA abolished away goals in its club competitions from 2021–22, but some
+/// competitions still use them.
 pub const GOALS_AWAY_STRATEGY: &str = "Points,GoalsDifference,GoalsAway";
+
+/// The supported part of the UEFA Champions League league-phase ranking:
+/// points, goal difference, goals scored, away goals, wins and away wins.
+///
+/// These are also the criteria used while the league phase is in progress.
+/// After the final matchday, UEFA then uses opponent points, opponent goal
+/// difference, opponent goals scored, disciplinary points and the club
+/// coefficient. Those criteria need data that is not part of a [`Table`].
+pub const CHAMPIONS_LEAGUE_LEAGUE_PHASE_STRATEGY: &str =
+    "Points,GoalsDifference,GoalsFor,GoalsAway,Wins,AwayWins";
 
 /// A single ranking criterion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,6 +101,8 @@ pub enum Criterion {
     GoalsDifference,
     GoalsFor,
     GoalsAway,
+    Wins,
+    AwayWins,
 }
 
 impl Criterion {
@@ -76,6 +113,8 @@ impl Criterion {
             "GoalsDifference" => Some(Self::GoalsDifference),
             "GoalsFor" => Some(Self::GoalsFor),
             "GoalsAway" => Some(Self::GoalsAway),
+            "Wins" => Some(Self::Wins),
+            "AwayWins" => Some(Self::AwayWins),
             _ => None,
         }
     }
@@ -87,6 +126,8 @@ impl Criterion {
             Self::GoalsDifference => "GoalsDifference",
             Self::GoalsFor => "GoalsFor",
             Self::GoalsAway => "GoalsAway",
+            Self::Wins => "Wins",
+            Self::AwayWins => "AwayWins",
         }
     }
 }
@@ -188,6 +229,12 @@ impl Ranking {
             .expect("built-in GOALS_AWAY_STRATEGY must be valid")
     }
 
+    /// The supported part of the Champions League league-phase strategy.
+    pub fn champions_league_league_phase() -> Self {
+        Self::from_strategy(CHAMPIONS_LEAGUE_LEAGUE_PHASE_STRATEGY)
+            .expect("built-in CHAMPIONS_LEAGUE_LEAGUE_PHASE_STRATEGY must be valid")
+    }
+
     /// Compares two table rows using this ranking.
     ///
     /// The `rows` and `matches` arguments describe the table the rows belong
@@ -260,6 +307,8 @@ impl Ranking {
             Criterion::GoalsDifference => -(row.goals_difference() as i64),
             Criterion::GoalsFor => -(row.goals_for() as i64),
             Criterion::GoalsAway => -(row.goals_away() as i64),
+            Criterion::Wins => -(row.won() as i64),
+            Criterion::AwayWins => -(row.wins_away() as i64),
         }
     }
 }
@@ -272,32 +321,34 @@ impl FromStr for Ranking {
     }
 }
 
-/// A named ranking strategy, including the aliases from the Java project.
+/// A named ranking strategy for a competition or a generic rule set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RankingStrategy {
     DirectComparison,
     DirectComparisonWithGoalsAway,
     GoalsDifference,
     GoalsAway,
-    Euro2012,
+    /// UEFA Euro 2024 group stage.
+    Euro2024,
+    /// Spanish Primera División.
     PrimeraDivision,
+    /// German Bundesliga.
     Bundesliga,
-    ChampionsLeagueGroup,
-    ChampionsLeagueKnockout,
+    /// The supported part of the UEFA Champions League league phase.
+    ChampionsLeagueLeaguePhase,
 }
 
 impl RankingStrategy {
     /// Builds a fresh [`Ranking`] for this strategy.
     pub fn ranking(self) -> Ranking {
         match self {
-            Self::DirectComparison | Self::Euro2012 | Self::PrimeraDivision => {
+            Self::DirectComparison | Self::Euro2024 | Self::PrimeraDivision => {
                 Ranking::direct_comparison()
             }
-            Self::DirectComparisonWithGoalsAway | Self::ChampionsLeagueGroup => {
-                Ranking::direct_comparison_with_goals_away()
-            }
+            Self::DirectComparisonWithGoalsAway => Ranking::direct_comparison_with_goals_away(),
             Self::GoalsDifference | Self::Bundesliga => Ranking::goals_difference(),
-            Self::GoalsAway | Self::ChampionsLeagueKnockout => Ranking::goals_away(),
+            Self::GoalsAway => Ranking::goals_away(),
+            Self::ChampionsLeagueLeaguePhase => Ranking::champions_league_league_phase(),
         }
     }
 }
@@ -313,14 +364,13 @@ impl FromStr for RankingStrategy {
             }
             "goals_difference" | "goalsdifference" => Ok(Self::GoalsDifference),
             "goals_away" | "goalsaway" => Ok(Self::GoalsAway),
-            "euro_2012" | "euro2012" => Ok(Self::Euro2012),
+            "euro_2024" | "euro2024" => Ok(Self::Euro2024),
             "primera_division" | "primeradivision" => Ok(Self::PrimeraDivision),
             "bundesliga" => Ok(Self::Bundesliga),
-            "champions_league_group" | "championsleaguegroup" => Ok(Self::ChampionsLeagueGroup),
-            "champions_league_ko"
-            | "championsleagueko"
-            | "champions_league_knockout"
-            | "championsleagueknockout" => Ok(Self::ChampionsLeagueKnockout),
+            "champions_league_league_phase"
+            | "championsleagueleaguephase"
+            | "champions_league"
+            | "championsleague" => Ok(Self::ChampionsLeagueLeaguePhase),
             _ => Err(RankingParseError::new(
                 format!("unknown ranking strategy \"{value}\""),
                 0,
@@ -336,11 +386,10 @@ impl fmt::Display for RankingStrategy {
             Self::DirectComparisonWithGoalsAway => "DIRECT_COMPARISON_WITH_GOALS_AWAY",
             Self::GoalsDifference => "GOALS_DIFFERENCE",
             Self::GoalsAway => "GOALS_AWAY",
-            Self::Euro2012 => "EURO_2012",
+            Self::Euro2024 => "EURO_2024",
             Self::PrimeraDivision => "PRIMERA_DIVISION",
             Self::Bundesliga => "BUNDESLIGA",
-            Self::ChampionsLeagueGroup => "CHAMPIONS_LEAGUE_GROUP",
-            Self::ChampionsLeagueKnockout => "CHAMPIONS_LEAGUE_KO",
+            Self::ChampionsLeagueLeaguePhase => "CHAMPIONS_LEAGUE_LEAGUE_PHASE",
         };
         f.write_str(name)
     }
@@ -533,9 +582,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_win_criteria() {
+        let ranking = Ranking::from_strategy("Points,Wins,AwayWins").unwrap();
+
+        assert_eq!(ranking.criterion(), Criterion::Points);
+        assert_eq!(ranking.successor().unwrap().criterion(), Criterion::Wins);
+        assert_eq!(
+            ranking
+                .successor()
+                .unwrap()
+                .successor()
+                .unwrap()
+                .criterion(),
+            Criterion::AwayWins
+        );
+    }
+
+    #[test]
     fn named_strategies_map_to_the_expected_trees() {
         assert_eq!(
-            RankingStrategy::Euro2012.ranking(),
+            RankingStrategy::Euro2024.ranking(),
+            Ranking::direct_comparison()
+        );
+        assert_eq!(
+            RankingStrategy::PrimeraDivision.ranking(),
             Ranking::direct_comparison()
         );
         assert_eq!(
@@ -543,11 +613,15 @@ mod tests {
             Ranking::goals_difference()
         );
         assert_eq!(
-            "CHAMPIONS_LEAGUE_GROUP"
+            RankingStrategy::ChampionsLeagueLeaguePhase.ranking(),
+            Ranking::champions_league_league_phase()
+        );
+        assert_eq!(
+            "CHAMPIONS_LEAGUE_LEAGUE_PHASE"
                 .parse::<RankingStrategy>()
                 .unwrap()
                 .ranking(),
-            Ranking::direct_comparison_with_goals_away()
+            Ranking::champions_league_league_phase()
         );
     }
 }
