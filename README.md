@@ -53,7 +53,7 @@ assert_eq!(leader.points(), 3);
 assert_eq!(leader.goals_difference(), 2);
 ```
 
-The `Group` API also accepts explicit fixtures:
+Matches can also carry an explicit date, and rankings can be selected by named strategy:
 
 ```rust
 use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
