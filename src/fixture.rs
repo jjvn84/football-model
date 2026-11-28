@@ -324,9 +324,19 @@ impl Match {
         self.home_team.as_ref()
     }
 
+    /// The home team as a shared handle.
+    pub fn home_team_shared(&self) -> &SharedTeam {
+        &self.home_team
+    }
+
     /// The guest (away) team.
     pub fn guest_team(&self) -> &Team {
         self.guest_team.as_ref()
+    }
+
+    /// The guest (away) team as a shared handle.
+    pub fn guest_team_shared(&self) -> &SharedTeam {
+        &self.guest_team
     }
 
     /// The regular-time score as `(home, guest)`, if the match was played.

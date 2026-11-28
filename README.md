@@ -34,6 +34,8 @@ those concepts into reusable building blocks.
 - **Qualification slots** with conservative assured/possible calculations,
   best third-placed teams, and bounded exact scenario searches for both
   qualification and best-third places.
+- **Knockout brackets** that resolve qualification slots and previous-round
+  results into concrete fixtures, one or two legs per tie.
 
 ## Quick start
 
@@ -232,6 +234,66 @@ Ties that the ranking cannot break are ordered by team ID, so competitions
 that use a playoff for unresolved ties must model it explicitly. The same
 `ExactOptions` limits and goal cap apply across all groups; tables with fewer
 than three teams cannot contribute a third-placed team and are ignored.
+
+## Knockout brackets
+
+Qualification slots are the hand-off point between group tables and a knockout
+stage. A `Bracket` defines the ties and how earlier matches feed later ones;
+`SlotAssignments` maps slot IDs to teams (typically taken from group
+qualification and best-third selection), and `BracketResults` records winners
+and losers as ties are played:
+
+```rust
+use football_data::{
+    Bracket, BracketMatch, BracketResults, Participant, SlotAssignments, Team,
+};
+
+let mut bracket = Bracket::new();
+bracket
+    .add_match(BracketMatch::new(
+        "SF1",
+        Participant::slot("A1"),
+        Participant::slot("B2"),
+    ))
+    .add_match(BracketMatch::new(
+        "FINAL",
+        Participant::winner("SF1"),
+        Participant::slot("C1"),
+    ));
+
+let slots = SlotAssignments::new()
+    .with_slot("A1", Team::new("GER", "Germany"))
+    .with_slot("B2", Team::new("FRA", "France"))
+    .with_slot("C1", Team::new("ESP", "Spain"));
+
+let resolution = bracket.resolve(&slots, &BracketResults::new()).unwrap();
+assert_eq!(resolution.fixtures().len(), 1);
+assert_eq!(resolution.unresolved()[0].as_str(), "FINAL");
+```
+
+A match stays unresolved while a slot is missing or a feeder match has no
+recorded result. Duplicate IDs, references to unknown matches, dependency
+cycles and the same team on both sides are reported as `BracketError`.
+For two-legged ties, record the aggregate outcome—including a penalty
+shoot-out—as one `BracketOutcome`.
+
+Bracket routing deliberately lives outside `Group`: a group only says which
+destination each position reaches, while the bracket decides which two
+destinations meet. Best-third allocation is also tournament-level, because it
+depends on the set of groups that qualify.
+
+`examples/world_cup_2026.rs` applies the whole model to the real 2026 World Cup:
+all twelve group tables, the eight best third-place teams, the 32-team bracket
+and every knockout result through Spain's 1–0 final win over Argentina:
+
+```sh
+cargo run --example world_cup_2026
+```
+
+The example asserts that the calculated group standings and every resolved
+pairing match the published data. Fair play and FIFA ranking, which decided
+some ties in the official third-place ranking, are outside the crate and are
+supplied from the published allocation.
 
 ## Development
 

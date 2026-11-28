@@ -15,6 +15,8 @@
 //!   exact scenario searches.
 //! * [`BestThirdRules`] — conservative and exact best-third calculations
 //!   across groups.
+//! * [`Bracket`] — knockout stage definitions and resolution from
+//!   qualification slots and recorded results.
 //!
 //! # Quick start
 //!
@@ -93,6 +95,7 @@
 //! Rust implementation; it does not include source code from that project.
 //! Some real-world test fixtures are based on its sample data.
 
+pub mod bracket;
 pub mod fixture;
 pub mod group;
 pub mod qualification;
@@ -100,6 +103,10 @@ pub mod ranking;
 pub mod table;
 pub mod team;
 
+pub use bracket::{
+    Bracket, BracketError, BracketFixture, BracketMatch, BracketMatchId, BracketOutcome,
+    BracketResolution, BracketResults, Participant, SlotAssignments,
+};
 pub use fixture::{Match, MatchDate, MatchResult};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
 pub use qualification::{
