@@ -118,8 +118,14 @@ The grammar is:
 strategy := term ("," strategy)?
 term     := NAME ("(" strategy ")")?
 NAME     := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
-          | "Wins" | "AwayWins"
+          | "Wins" | "AwayWins" | "Tiebreak" | "FairPlay"
 ```
+
+`Tiebreak` (also spelled `FairPlay`) compares a manually entered per-team
+value set with `Table::set_tiebreak` or `Group::set_tiebreak`. Higher values
+rank ahead, so it can hold fair-play deductions, an inverted FIFA ranking, a
+seed, or any other ordered value. The value survives table refreshes and exact
+scenario searches.
 
 A criterion with a child builds a sub-table containing only the teams that are
 equal on that criterion. For example, in

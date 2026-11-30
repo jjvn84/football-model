@@ -30,6 +30,12 @@ pub struct TableRow {
     goals_away: u32,
     wins_away: u32,
     points: u32,
+    /// A manually entered tie-breaker value. Higher is better.
+    ///
+    /// This can represent conduct deductions (FIFA publishes negative values
+    /// such as `-5`), an inverted FIFA ranking, a seed, or any other ordered
+    /// value a competition wants to apply after calculated criteria.
+    tiebreak: i32,
 }
 
 impl TableRow {
@@ -48,6 +54,7 @@ impl TableRow {
             goals_away: 0,
             wins_away: 0,
             points: 0,
+            tiebreak: 0,
         }
     }
 
@@ -199,6 +206,14 @@ impl TableRow {
     pub fn points(&self) -> u32 {
         self.points
     }
+
+    /// The manually entered tie-breaker value for this team.
+    ///
+    /// Higher is better. The value is preserved when the table is refreshed,
+    /// so it survives result edits and exact-search scenarios.
+    pub fn tiebreak(&self) -> i32 {
+        self.tiebreak
+    }
 }
 
 /// A table of teams ranked by a [`Ranking`].
@@ -303,6 +318,21 @@ impl Table {
     /// Looks up a row by team ID.
     pub fn row_by_id(&self, team_id: &str) -> Option<&TableRow> {
         self.rows.iter().find(|row| row.team.id() == team_id)
+    }
+
+    /// Sets a team's manual tie-breaker value and re-sorts the table.
+    ///
+    /// Higher values rank ahead. Use negative values for conduct deductions
+    /// (for example `-5`) or for an inverted ranking/seed.
+    pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|row| row.team.id() == team_id)
+            .ok_or_else(|| TableError::TeamNotFound(team_id.to_owned()))?;
+        row.tiebreak = value;
+        self.refresh();
+        Ok(())
     }
 
     /// The rows in their current order.
@@ -459,6 +489,8 @@ pub enum TableError {
         /// The requested away team.
         guest: String,
     },
+    /// A team is not registered in the table.
+    TeamNotFound(String),
 }
 
 impl fmt::Display for TableError {
@@ -473,6 +505,7 @@ impl fmt::Display for TableError {
             Self::MatchNotFound { home, guest } => {
                 write!(f, "no fixture between \"{home}\" and \"{guest}\"")
             }
+            Self::TeamNotFound(team_id) => write!(f, "team \"{team_id}\" is not in the table"),
         }
     }
 }
@@ -673,5 +706,28 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, TableError::GuestTeamNotFound("B".to_owned()));
+    }
+
+    #[test]
+    fn tiebreak_survives_refresh_and_orders_equal_teams() {
+        let a = team("A");
+        let b = team("B");
+        let mut table =
+            Table::new(Ranking::from_strategy("Points,Tiebreak").expect("valid strategy"));
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        table
+            .add_match(Match::played(None, a.clone(), b.clone(), 1, 1))
+            .unwrap();
+
+        table.set_tiebreak("A", -5).unwrap();
+        assert_eq!(table.rows()[0].team().id(), "B");
+
+        table.refresh();
+        assert_eq!(table.row_by_id("A").unwrap().tiebreak(), -5);
+        assert_eq!(table.rows()[0].team().id(), "B");
+
+        table.set_tiebreak("A", 2).unwrap();
+        assert_eq!(table.rows()[0].team().id(), "A");
     }
 }

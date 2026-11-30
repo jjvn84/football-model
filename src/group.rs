@@ -143,6 +143,11 @@ impl Group {
         Ok(())
     }
 
+    /// Sets a team's manual tie-breaker value and recalculates the table.
+    pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
+        self.table.set_tiebreak(team_id, value)
+    }
+
     /// Adds a match without recalculating the table. Useful for bulk
     /// operations such as cross-table parsing.
     fn push_match(&mut self, fixture: Match) -> Result<(), TableError> {

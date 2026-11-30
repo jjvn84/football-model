@@ -109,6 +109,11 @@ pub enum Criterion {
     Wins,
     /// Number of away matches won.
     AwayWins,
+    /// A manually entered tie-breaker value; higher ranks ahead.
+    ///
+    /// This can hold fair-play deductions (negative values), an inverted FIFA
+    /// ranking, a seed, or any other ordered value supplied by the caller.
+    Tiebreak,
 }
 
 impl Criterion {
@@ -121,6 +126,7 @@ impl Criterion {
             "GoalsAway" => Some(Self::GoalsAway),
             "Wins" => Some(Self::Wins),
             "AwayWins" => Some(Self::AwayWins),
+            "Tiebreak" | "FairPlay" => Some(Self::Tiebreak),
             _ => None,
         }
     }
@@ -134,6 +140,7 @@ impl Criterion {
             Self::GoalsAway => "GoalsAway",
             Self::Wins => "Wins",
             Self::AwayWins => "AwayWins",
+            Self::Tiebreak => "Tiebreak",
         }
     }
 }
@@ -315,6 +322,7 @@ impl Ranking {
             Criterion::GoalsAway => -(row.goals_away() as i64),
             Criterion::Wins => -(row.won() as i64),
             Criterion::AwayWins => -(row.wins_away() as i64),
+            Criterion::Tiebreak => -(row.tiebreak() as i64),
         }
     }
 }
@@ -606,6 +614,17 @@ mod tests {
                 .unwrap()
                 .criterion(),
             Criterion::AwayWins
+        );
+    }
+
+    #[test]
+    fn accepts_fair_play_as_an_alias_for_tiebreak() {
+        let fair_play = Ranking::from_strategy("Points,FairPlay").unwrap();
+        let tiebreak = Ranking::from_strategy("Points,Tiebreak").unwrap();
+        assert_eq!(fair_play, tiebreak);
+        assert_eq!(
+            fair_play.successor().unwrap().criterion(),
+            Criterion::Tiebreak
         );
     }
 
