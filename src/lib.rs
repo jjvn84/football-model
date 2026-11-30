@@ -95,6 +95,8 @@
 //! Rust implementation; it does not include source code from that project.
 //! Some real-world test fixtures are based on its sample data.
 
+#![deny(missing_docs)]
+
 pub mod bracket;
 pub mod fixture;
 pub mod group;

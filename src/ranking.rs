@@ -97,11 +97,17 @@ pub const CHAMPIONS_LEAGUE_LEAGUE_PHASE_STRATEGY: &str =
 /// A single ranking criterion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Criterion {
+    /// Three points for a win, one for a draw.
     Points,
+    /// Goals scored minus goals conceded.
     GoalsDifference,
+    /// Goals scored in all matches.
     GoalsFor,
+    /// Goals scored in away matches.
     GoalsAway,
+    /// Number of matches won.
     Wins,
+    /// Number of away matches won.
     AwayWins,
 }
 
@@ -324,9 +330,14 @@ impl FromStr for Ranking {
 /// A named ranking strategy for a competition or a generic rule set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RankingStrategy {
+    /// Head-to-head points, goal difference and goals scored, then the
+    /// overall goal difference and goals scored.
     DirectComparison,
+    /// Direct comparison that uses away goals in the head-to-head sub-table.
     DirectComparisonWithGoalsAway,
+    /// Overall goal difference, then goals scored, then points.
     GoalsDifference,
+    /// Overall away goals, then goal difference and goals scored.
     GoalsAway,
     /// UEFA Euro 2024 group stage.
     Euro2024,

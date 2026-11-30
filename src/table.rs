@@ -438,7 +438,9 @@ impl fmt::Display for Table {
 /// Error returned when a match refers to a team that is not in the table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableError {
+    /// The home team of a match is not registered in the table.
     HomeTeamNotFound(String),
+    /// The away team of a match is not registered in the table.
     GuestTeamNotFound(String),
 }
 

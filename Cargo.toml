@@ -5,5 +5,10 @@ edition = "2024"
 authors = ["Juan Vásquez"]
 description = "Models for football tournaments: teams, matches, groups, tables and configurable ranking criteria"
 license = "MIT OR Apache-2.0"
+readme = "README.md"
+documentation = "https://docs.rs/football-data"
+keywords = ["football", "soccer", "tournament", "ranking", "table"]
+categories = ["algorithms", "data-structures"]
+rust-version = "1.88"
 
 [dependencies]

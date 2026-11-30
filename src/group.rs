@@ -319,20 +319,32 @@ fn parse_score(token: &str, line: usize, column: usize) -> Result<u8, CrossTable
 /// Error returned while parsing a cross-table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CrossTableError {
+    /// The input contains no team rows.
     Empty,
+    /// A row has an empty team name.
     EmptyTeamName {
+        /// One-based line number in the input.
         line: usize,
     },
+    /// A row does not have the expected number of columns.
     InvalidColumnCount {
+        /// One-based line number in the input.
         line: usize,
+        /// Number of columns required for this table.
         expected: usize,
+        /// Number of columns found in the row.
         found: usize,
     },
+    /// A score cell is not a valid number.
     InvalidScore {
+        /// One-based line number in the input.
         line: usize,
+        /// One-based column number in the row.
         column: usize,
+        /// The text that could not be parsed.
         value: String,
     },
+    /// The table built from the cross-table data is invalid.
     Table(TableError),
 }
 
