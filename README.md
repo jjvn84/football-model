@@ -1,4 +1,4 @@
-# football-data
+# football-model
 
 A Rust library for modelling football (soccer) tournaments: teams, matches,
 groups/leagues, tables, and configurable ranking criteria.
@@ -40,7 +40,7 @@ those concepts into reusable building blocks.
 ## Quick start
 
 ```rust
-use football_data::{Group, Match, Ranking, Team};
+use football_model::{Group, Match, Ranking, Team};
 
 let mut group = Group::new("demo", "Demo league", Ranking::goals_difference());
 
@@ -63,7 +63,7 @@ Matches can also carry an explicit kick-off time with a UTC offset, venue
 metadata, and a ranking selected by named strategy:
 
 ```rust
-use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
+use football_model::{Group, Match, MatchDate, RankingStrategy, Team};
 
 let mut group = Group::new("A", "Group A", RankingStrategy::Euro2024.ranking());
 let ger = group.add_team(Team::new("GER", "Germany"));
@@ -96,7 +96,7 @@ zone to an offset before constructing or converting the date.
 Strategies can be selected by name:
 
 ```rust
-use football_data::RankingStrategy;
+use football_model::RankingStrategy;
 
 let ranking = RankingStrategy::PrimeraDivision.ranking();
 ```
@@ -104,7 +104,7 @@ let ranking = RankingStrategy::PrimeraDivision.ranking();
 Or written directly with the compact syntax from the Java project:
 
 ```rust
-use football_data::Ranking;
+use football_model::Ranking;
 
 let ranking = Ranking::from_strategy(
     "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor",
@@ -140,7 +140,7 @@ coefficients—are left to the caller.
 The cross-table format from the Java project is supported:
 
 ```rust
-use football_data::{Group, RankingStrategy};
+use football_model::{Group, RankingStrategy};
 
 let raw_data = "\
 Team A,---,3,0,2,1
@@ -165,7 +165,7 @@ Tables can be annotated with qualification slots. Positions are ordinal
 allocated to each destination:
 
 ```rust
-use football_data::{Group, Match, QualificationRules, Ranking, Team};
+use football_model::{Group, Match, QualificationRules, Ranking, Team};
 
 let mut league = Group::new("demo", "Demo league", Ranking::goals_difference());
 let a = league.add_team(Team::new("A", "Team A"));
@@ -198,7 +198,7 @@ For small competitions, the remaining matches can be enumerated exactly within
 configured limits:
 
 ```rust
-use football_data::ExactOptions;
+use football_model::ExactOptions;
 
 let options = ExactOptions::default()
     .with_max_remaining_matches(4)
@@ -220,7 +220,7 @@ a `u128` is reported as `ExactError::ScenarioCountOverflow`.
 The best-third route can also be searched exactly across groups:
 
 ```rust
-use football_data::{BestThirdRules, ExactOptions};
+use football_model::{BestThirdRules, ExactOptions};
 
 let rules = BestThirdRules::new(1);
 let status = rules
@@ -244,7 +244,7 @@ qualification and best-third selection), and `BracketResults` records winners
 and losers as ties are played:
 
 ```rust
-use football_data::{
+use football_model::{
     Bracket, BracketMatch, BracketResults, Participant, SlotAssignments, Team,
 };
 

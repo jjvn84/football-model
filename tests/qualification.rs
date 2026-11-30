@@ -1,4 +1,4 @@
-use football_data::{
+use football_model::{
     BestThirdRules, BestThirdStatus, ExactError, ExactOptions, Group, Match, QualificationRules,
     Ranking, Team,
 };

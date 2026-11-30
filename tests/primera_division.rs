@@ -10,7 +10,7 @@
 //! * Espanyol and Mallorca are tied on points. Mallorca's overall goal
 //!   difference is one goal better, but Espanyol wins the direct comparison.
 
-use football_data::{Group, RankingStrategy};
+use football_model::{Group, RankingStrategy};
 
 const PD_2006_07: &str = r#"R. Madrid   ,---,2,0,3,2,2,1,0,0,1,0,1,1,0,3,1,1,3,1,4,3,3,1,3,1,2,0,0,1,0,0,2,1,1,2,2,0,2,0
 FC Barcelona,3,3,---,3,1,1,1,4,0,3,1,1,1,3,0,1,0,2,0,2,2,1,0,2,1,3,0,1,0,1,1,3,0,3,1,1,0,3,0

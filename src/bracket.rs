@@ -24,10 +24,10 @@
 //! # Example
 //!
 //! ```
-//! use football_data::bracket::{
+//! use football_model::bracket::{
 //!     Bracket, BracketMatch, BracketResults, Participant, SlotAssignments,
 //! };
-//! use football_data::Team;
+//! use football_model::Team;
 //!
 //! let mut bracket = Bracket::new();
 //! bracket

@@ -18,7 +18,7 @@
 //! Rankings can be written as a compact strategy string:
 //!
 //! ```
-//! use football_data::Ranking;
+//! use football_model::Ranking;
 //!
 //! let ranking = Ranking::from_strategy(
 //!     "Points(Points,GoalsDifference,GoalsFor),GoalsDifference,GoalsFor",

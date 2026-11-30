@@ -1,12 +1,12 @@
 [package]
-name = "football-data"
+name = "football-model"
 version = "0.1.0"
 edition = "2024"
 authors = ["Juan Vásquez"]
 description = "Models for football tournaments: teams, matches, groups, tables and configurable ranking criteria"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-documentation = "https://docs.rs/football-data"
+documentation = "https://docs.rs/football-model"
 keywords = ["football", "soccer", "tournament", "ranking", "table"]
 categories = ["algorithms", "data-structures"]
 rust-version = "1.88"

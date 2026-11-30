@@ -13,7 +13,7 @@ use std::sync::Arc;
 /// A football team.
 ///
 /// ```
-/// use football_data::Team;
+/// use football_model::Team;
 ///
 /// let team = Team::new("RMA", "Real Madrid");
 /// assert_eq!(team.id(), "RMA");

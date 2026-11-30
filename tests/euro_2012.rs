@@ -6,7 +6,7 @@
 //! The same strategy is used by the Euro 2024 group stage and the Spanish
 //! Primera División.
 
-use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
+use football_model::{Group, Match, MatchDate, RankingStrategy, Team};
 
 fn add_match(
     group: &mut Group,

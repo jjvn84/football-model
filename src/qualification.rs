@@ -37,7 +37,7 @@
 //! # Example
 //!
 //! ```
-//! use football_data::{Group, Match, QualificationRules, Ranking, Team};
+//! use football_model::{Group, Match, QualificationRules, Ranking, Team};
 //!
 //! let mut league = Group::new("demo", "Demo league", Ranking::goals_difference());
 //! let a = league.add_team(Team::new("A", "Team A"));

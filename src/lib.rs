@@ -21,7 +21,7 @@
 //! # Quick start
 //!
 //! ```
-//! use football_data::{Group, Match, Ranking, Team};
+//! use football_model::{Group, Match, Ranking, Team};
 //!
 //! let mut group = Group::new("demo", "Demo league", Ranking::goals_difference());
 //!
@@ -45,7 +45,7 @@
 //! user's local time. Matches can also carry a city and stadium name.
 //!
 //! ```
-//! use football_data::{Group, Match, MatchDate, Ranking, Team};
+//! use football_model::{Group, Match, MatchDate, Ranking, Team};
 //!
 //! let mut group = Group::new("A", "Group A", Ranking::goals_difference());
 //! let cze = group.add_team(Team::new("CZE", "Czech Republic"));
@@ -71,7 +71,7 @@
 //! # Ranking strategies
 //!
 //! ```
-//! use football_data::{Ranking, RankingStrategy};
+//! use football_model::{Ranking, RankingStrategy};
 //!
 //! // Built-in names:
 //! let primera_division = RankingStrategy::PrimeraDivision.ranking();

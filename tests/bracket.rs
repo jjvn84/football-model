@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use football_data::{
+use football_model::{
     Bracket, BracketMatch, BracketMatchId, BracketOutcome, BracketResults, Group, Match,
     Participant, QualificationRules, Ranking, SharedTeam, SlotAssignments, Team,
 };

@@ -9,7 +9,7 @@
 //! cargo run --example euro_2012_group_a
 //! ```
 
-use football_data::{Group, Match, MatchDate, RankingStrategy, Team};
+use football_model::{Group, Match, MatchDate, RankingStrategy, Team};
 
 fn add_match(
     group: &mut Group,
