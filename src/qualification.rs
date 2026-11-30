@@ -76,6 +76,7 @@ use std::ops::RangeInclusive;
 use crate::group::Group;
 use crate::ranking::Ranking;
 use crate::table::{Table, TableRow};
+use crate::team::{SharedTeam, Team};
 
 /// A stable identifier for a qualification slot, such as `CL` or `REL`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -722,6 +723,61 @@ pub struct BestThirdRules {
     qualify: usize,
 }
 
+/// A third-placed team ordered against the third-placed teams of other groups.
+///
+/// The ranking uses current table statistics only: teams from different groups
+/// have not played each other, so head-to-head child criteria fall through to
+/// their successors. Ties that the ranking cannot break are ordered by team ID.
+#[derive(Debug, Clone)]
+pub struct ThirdPlaceStanding {
+    team: SharedTeam,
+    group_id: String,
+    row: TableRow,
+    status: BestThirdStatus,
+}
+
+impl ThirdPlaceStanding {
+    /// The third-placed team.
+    pub fn team(&self) -> &Team {
+        self.team.as_ref()
+    }
+
+    /// The third-placed team as a shared handle.
+    pub fn team_shared(&self) -> &SharedTeam {
+        &self.team
+    }
+
+    /// The ID of the group the team finished third in.
+    pub fn group_id(&self) -> &str {
+        &self.group_id
+    }
+
+    /// The team's current table row.
+    pub fn row(&self) -> &TableRow {
+        &self.row
+    }
+
+    /// The team's conservative best-third status.
+    pub fn status(&self) -> BestThirdStatus {
+        self.status
+    }
+
+    /// Whether the team is guaranteed to be among the qualifying third places.
+    pub fn is_guaranteed(&self) -> bool {
+        matches!(self.status, BestThirdStatus::Guaranteed)
+    }
+
+    /// Whether the team can still be among the qualifying third places.
+    pub fn is_possible(&self) -> bool {
+        matches!(self.status, BestThirdStatus::Possible)
+    }
+
+    /// Whether the team can no longer qualify through the third-place route.
+    pub fn is_eliminated(&self) -> bool {
+        matches!(self.status, BestThirdStatus::Eliminated)
+    }
+}
+
 impl BestThirdRules {
     /// Creates best-third rules for `qualify` qualifying teams.
     pub fn new(qualify: usize) -> Self {
@@ -745,6 +801,56 @@ impl BestThirdRules {
     pub fn default_ranking() -> Ranking {
         Ranking::from_strategy("Points,GoalsDifference,GoalsFor")
             .expect("built-in best-third ranking must be valid")
+    }
+
+    /// Ranks the third-placed teams of the supplied groups.
+    ///
+    /// Teams are ordered by points, goal difference and goals scored. Ties
+    /// unresolved by that ranking are ordered by team ID. Groups with fewer
+    /// than three teams cannot contribute a third-placed team and are ignored.
+    /// Each standing includes the conservative [`BestThirdStatus`].
+    pub fn rank_thirds(&self, groups: &[&Group]) -> Vec<ThirdPlaceStanding> {
+        self.rank_thirds_with_ranking(groups, &Self::default_ranking())
+    }
+
+    /// Like [`rank_thirds`](BestThirdRules::rank_thirds), but uses `ranking`
+    /// to order third-placed teams from different groups.
+    ///
+    /// No matches are passed to the ranking, so head-to-head child criteria
+    /// are equal and fall through to their successors.
+    pub fn rank_thirds_with_ranking(
+        &self,
+        groups: &[&Group],
+        ranking: &Ranking,
+    ) -> Vec<ThirdPlaceStanding> {
+        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let mut standings = Vec::new();
+
+        for (group, table) in groups.iter().zip(&tables) {
+            let Some(row) = table.rows().get(2) else {
+                continue;
+            };
+            let status = self
+                .status(&tables, row.team().id())
+                .unwrap_or(BestThirdStatus::Eliminated);
+            standings.push(ThirdPlaceStanding {
+                team: row.team_shared().clone(),
+                group_id: group.id().to_owned(),
+                row: row.clone(),
+                status,
+            });
+        }
+
+        let rows: Vec<TableRow> = standings
+            .iter()
+            .map(|standing| standing.row.clone())
+            .collect();
+        standings.sort_by(|a, b| {
+            ranking
+                .compare_rows(&rows, &[], &a.row, &b.row)
+                .then_with(|| a.team().id().cmp(b.team().id()))
+        });
+        standings
     }
 
     /// Calculates the conservative best-third status of `team_id`.
@@ -1776,5 +1882,24 @@ mod tests {
             error,
             ExactError::ScenarioCountOverflow { limit: u128::MAX }
         );
+    }
+
+    #[test]
+    fn ranks_third_placed_teams_across_groups() {
+        let a = group_with_third_record("A", 2, 4);
+        let b = group_with_third_record("B", 1, 4);
+        let mut small = Group::new("C", "C", Ranking::goals_difference());
+        small.add_team(Team::new("C1", "C1"));
+        small.add_team(Team::new("C2", "C2"));
+
+        let groups = [&a, &b, &small];
+        let standings = BestThirdRules::new(1).rank_thirds(&groups);
+
+        assert_eq!(standings.len(), 2);
+        assert_eq!(standings[0].team().id(), "A3");
+        assert_eq!(standings[0].group_id(), "A");
+        assert!(standings[0].is_possible());
+        assert_eq!(standings[1].team().id(), "B3");
+        assert_eq!(standings[1].group_id(), "B");
     }
 }

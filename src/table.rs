@@ -280,6 +280,16 @@ impl Table {
         }
     }
 
+    /// Sets or clears the score of the match at `index`, without refreshing.
+    pub(crate) fn set_match_score(&mut self, index: usize, score: Option<(u8, u8)>) {
+        if let Some(fixture) = self.matches.get_mut(index) {
+            match score {
+                Some((home, guest)) => fixture.set_score(home, guest),
+                None => fixture.clear_score(),
+            }
+        }
+    }
+
     /// Whether a team with the same ID is part of this table.
     pub fn contains_team(&self, team: &Team) -> bool {
         self.rows.iter().any(|row| row.team.id() == team.id())
@@ -442,6 +452,13 @@ pub enum TableError {
     HomeTeamNotFound(String),
     /// The away team of a match is not registered in the table.
     GuestTeamNotFound(String),
+    /// No fixture between the two teams exists.
+    MatchNotFound {
+        /// The requested home team.
+        home: String,
+        /// The requested away team.
+        guest: String,
+    },
 }
 
 impl fmt::Display for TableError {
@@ -452,6 +469,9 @@ impl fmt::Display for TableError {
             }
             Self::GuestTeamNotFound(team_id) => {
                 write!(f, "guest team \"{team_id}\" is not in the table")
+            }
+            Self::MatchNotFound { home, guest } => {
+                write!(f, "no fixture between \"{home}\" and \"{guest}\"")
             }
         }
     }

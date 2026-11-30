@@ -379,11 +379,31 @@ impl Match {
         self
     }
 
+    /// Sets the regular-time score in place.
+    ///
+    /// A [`Group`](crate::Group) that contains this match must be refreshed
+    /// afterwards; use [`Group::set_result`](crate::Group::set_result) to do
+    /// both in one step.
+    pub fn set_score(&mut self, home_score: u8, guest_score: u8) {
+        self.home_score = Some(home_score);
+        self.guest_score = Some(guest_score);
+    }
+
+    /// Removes the regular-time score, returning the match to "not played".
+    pub fn clear_score(&mut self) {
+        self.home_score = None;
+        self.guest_score = None;
+    }
+
+    /// Sets or removes the penalty shoot-out score.
+    pub fn set_penalties(&mut self, penalties: Option<(u8, u8)>) {
+        self.penalties = penalties;
+    }
+
     /// Assigns the regular-time score in place. Used by the exact scenario
     /// search, which repeatedly overwrites the remaining fixtures.
     pub(crate) fn assign_score(&mut self, home: u8, guest: u8) {
-        self.home_score = Some(home);
-        self.guest_score = Some(guest);
+        self.set_score(home, guest);
     }
 
     /// The winner of the match.

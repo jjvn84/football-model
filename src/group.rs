@@ -112,6 +112,37 @@ impl Group {
         Ok(())
     }
 
+    /// Sets or clears the result of a fixture and recalculates the table.
+    ///
+    /// The teams are identified by their stable IDs. The home and away order
+    /// must match the scheduled fixture; pass `None` to mark it unplayed.
+    pub fn set_result(
+        &mut self,
+        home_team_id: &str,
+        guest_team_id: &str,
+        score: Option<(u8, u8)>,
+    ) -> Result<(), TableError> {
+        let index = self
+            .matches
+            .iter()
+            .position(|fixture| {
+                fixture.home_team().id() == home_team_id
+                    && fixture.guest_team().id() == guest_team_id
+            })
+            .ok_or_else(|| TableError::MatchNotFound {
+                home: home_team_id.to_owned(),
+                guest: guest_team_id.to_owned(),
+            })?;
+
+        match score {
+            Some((home, guest)) => self.matches[index].set_score(home, guest),
+            None => self.matches[index].clear_score(),
+        }
+        self.table.set_match_score(index, score);
+        self.table.refresh();
+        Ok(())
+    }
+
     /// Adds a match without recalculating the table. Useful for bulk
     /// operations such as cross-table parsing.
     fn push_match(&mut self, fixture: Match) -> Result<(), TableError> {
@@ -424,5 +455,26 @@ mod tests {
                 .unwrap_err();
 
         assert!(matches!(error, CrossTableError::InvalidColumnCount { .. }));
+    }
+
+    #[test]
+    fn set_result_updates_the_score_and_the_table() {
+        let mut group = Group::new("test", "Test", Ranking::goals_difference());
+        let a = group.add_team(Team::new("A", "A"));
+        let b = group.add_team(Team::new("B", "B"));
+        group.add_match(Match::unplayed(None, a, b)).unwrap();
+
+        group.set_result("A", "B", Some((2, 1))).unwrap();
+        assert_eq!(group.matches()[0].score(), Some((2, 1)));
+        assert_eq!(group.table().row_by_id("A").unwrap().points(), 3);
+
+        group.set_result("A", "B", None).unwrap();
+        assert_eq!(group.matches()[0].score(), None);
+        assert_eq!(group.table().row_by_id("A").unwrap().points(), 0);
+
+        assert!(matches!(
+            group.set_result("A", "C", Some((1, 0))),
+            Err(TableError::MatchNotFound { .. })
+        ));
     }
 }
