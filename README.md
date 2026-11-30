@@ -297,12 +297,16 @@ supplied from the published allocation.
 
 ## Development
 
-The project has a Nix flake with Rust, rustfmt, clippy and rust-analyzer:
+The project has a Nix flake with Rust, rustfmt, clippy and rust-analyzer for
+Linux and macOS (x86_64 and aarch64). It also exposes a package build and a
+`nix fmt` formatter:
 
 ```sh
 nix develop --command cargo test
 nix develop --command cargo clippy --all-targets -- -D warnings
 nix develop --command cargo fmt --all -- --check
+nix build
+nix fmt
 ```
 
 The test suite includes the Euro 2012 groups and the 2006/07 Primera División

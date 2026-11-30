@@ -1,5 +1,6 @@
 {
-  description = "Entorno de desarrollo básico para Rust con rust-analyzer y clippy";
+  description =
+    "Development shell and package for football-model, a zero-dependency Rust library for modelling football tournaments: tables, rankings, qualification places and knockout brackets.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -8,22 +9,53 @@
   outputs =
     { self, nixpkgs }:
     let
-      system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; };
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
+
+      forEachSystem =
+        f:
+        nixpkgs.lib.genAttrs systems (
+          system: f (import nixpkgs { inherit system; })
+        );
     in
     {
-      devShells.${system}.default = pkgs.mkShell {
-        packages = with pkgs; [
-          cargo
-          rustc
-          rustfmt
-          clippy
-          rust-analyzer
-        ];
+      formatter = forEachSystem (pkgs: pkgs.alejandra);
 
-        # Tell rust-analyzer where to find the standard library source
-        RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+      packages = forEachSystem (pkgs: {
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "football-model";
+          version = "0.1.0";
+          src = self;
 
-      };
+          cargoLock.lockFile = ./Cargo.lock;
+
+          meta = {
+            description = "Rust library for modelling football tournaments";
+            homepage = "https://github.com/jjvn84/football-model";
+            license = with pkgs.lib.licenses; [ mit asl20 ];
+          };
+        };
+      });
+
+      devShells = forEachSystem (pkgs: {
+        default = pkgs.mkShell {
+          name = "football-model";
+
+          packages = with pkgs; [
+            cargo
+            rustc
+            rustfmt
+            clippy
+            rust-analyzer
+          ];
+
+          # rust-analyzer uses this to find the standard library sources.
+          RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+        };
+      });
     };
 }

@@ -7,6 +7,7 @@ description = "Models for football tournaments: teams, matches, groups, tables a
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 documentation = "https://docs.rs/football-model"
+repository = "https://github.com/jjvn84/football-model"
 keywords = ["football", "soccer", "tournament", "ranking", "table"]
 categories = ["algorithms", "data-structures"]
 rust-version = "1.88"
