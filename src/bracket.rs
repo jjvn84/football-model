@@ -436,6 +436,128 @@ impl SlotAssignments {
     }
 }
 
+/// Maps qualified entrants to bracket slots.
+///
+/// An entrant's identity is any stable key the caller chooses: a group (for
+/// example `"B"`), a team id, a seed, or a playoff-pairing id. This is a
+/// generic mechanism: the competition-specific rule that decides which entrant
+/// enters which slot — a published table, a draw, or a seeding rule — belongs
+/// in the calling application.
+#[derive(Debug, Clone, Default)]
+pub struct SlotAllocation {
+    mapping: HashMap<String, SlotId>,
+}
+
+impl SlotAllocation {
+    /// Creates an empty allocation.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Assigns an entrant identity (for example `"B"` or a team id) to a slot
+    /// (for example `"3-B"`).
+    pub fn assign(&mut self, entry_id: impl Into<String>, slot: impl Into<SlotId>) -> &mut Self {
+        self.mapping.insert(entry_id.into(), slot.into());
+        self
+    }
+
+    /// Fills `slots` for `qualifiers`, validating the whole allocation first.
+    ///
+    /// `qualifiers` yields `(entry_id, team)` pairs, typically taken from
+    /// [`BestThirdRules::rank_thirds`](crate::BestThirdRules::rank_thirds).
+    pub fn apply<'a>(
+        &self,
+        qualifiers: impl IntoIterator<Item = (&'a str, &'a SharedTeam)>,
+        slots: &mut SlotAssignments,
+    ) -> Result<(), AllocationError> {
+        let qualifiers: Vec<(&str, &SharedTeam)> = qualifiers.into_iter().collect();
+        let mut targets: HashMap<SlotId, String> = HashMap::new();
+
+        for (entry_id, _team) in &qualifiers {
+            let slot = self
+                .mapping
+                .get(*entry_id)
+                .ok_or_else(|| AllocationError::MissingMapping((*entry_id).to_owned()))?;
+
+            if let Some(other) = targets.get(slot) {
+                return Err(AllocationError::DuplicateSlot {
+                    slot: slot.clone(),
+                    first: other.clone(),
+                    second: (*entry_id).to_owned(),
+                });
+            }
+            targets.insert(slot.clone(), (*entry_id).to_owned());
+
+            if let Some(existing) = slots.get(slot) {
+                return Err(AllocationError::SlotOccupied {
+                    slot: slot.clone(),
+                    team_id: existing.id().to_owned(),
+                    entry_id: (*entry_id).to_owned(),
+                });
+            }
+        }
+
+        for (entry_id, team) in qualifiers {
+            let slot = self.mapping.get(entry_id).expect("validated above").clone();
+            slots.insert(slot, team.clone());
+        }
+        Ok(())
+    }
+}
+
+/// An error while applying a [`SlotAllocation`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllocationError {
+    /// A qualified entrant has no mapping.
+    MissingMapping(String),
+    /// Two qualified entrants would occupy the same slot.
+    DuplicateSlot {
+        /// The contested slot.
+        slot: SlotId,
+        /// The first entrant assigned to it.
+        first: String,
+        /// The second entrant assigned to it.
+        second: String,
+    },
+    /// A target slot is already filled by another team.
+    SlotOccupied {
+        /// The occupied slot.
+        slot: SlotId,
+        /// The team already in the slot.
+        team_id: String,
+        /// The entrant that would have used the slot.
+        entry_id: String,
+    },
+}
+
+impl fmt::Display for AllocationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingMapping(entry) => {
+                write!(f, "no bracket slot mapped for entry \"{entry}\"")
+            }
+            Self::DuplicateSlot {
+                slot,
+                first,
+                second,
+            } => write!(
+                f,
+                "slot \"{slot}\" is assigned to both \"{first}\" and \"{second}\""
+            ),
+            Self::SlotOccupied {
+                slot,
+                team_id,
+                entry_id,
+            } => write!(
+                f,
+                "slot \"{slot}\" already holds \"{team_id}\" and cannot take \"{entry_id}\""
+            ),
+        }
+    }
+}
+
+impl Error for AllocationError {}
+
 /// The winner and loser of a bracket match.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BracketOutcome {
@@ -980,5 +1102,58 @@ mod tests {
         assert_eq!(fixture.guest_team().id(), "B");
         assert_eq!(fixture.date(), Some(date));
         assert!(!fixture.is_played());
+    }
+
+    #[test]
+    fn slot_allocation_fills_and_validates_targets() {
+        let a = team("A");
+        let b = team("B");
+        let mut allocation = SlotAllocation::new();
+        allocation.assign("grpA", "3-A").assign("grpB", "3-B");
+
+        let mut slots = SlotAssignments::new();
+        allocation
+            .apply([("grpA", &a), ("grpB", &b)], &mut slots)
+            .unwrap();
+        assert_eq!(slots.get(&SlotId::new("3-A")).unwrap().id(), "A");
+        assert_eq!(slots.get(&SlotId::new("3-B")).unwrap().id(), "B");
+
+        let missing = allocation.apply([("grpC", &a)], &mut slots).unwrap_err();
+        assert_eq!(missing, AllocationError::MissingMapping("grpC".to_owned()));
+
+        let mut duplicate = SlotAllocation::new();
+        duplicate.assign("grpA", "3-A").assign("grpB", "3-A");
+        let error = duplicate
+            .apply([("grpA", &a), ("grpB", &b)], &mut SlotAssignments::new())
+            .unwrap_err();
+        assert!(matches!(error, AllocationError::DuplicateSlot { .. }));
+    }
+
+    #[test]
+    fn slot_allocation_reports_occupied_slots_without_partial_writes() {
+        let a = team("A");
+        let b = team("B");
+        let occupant = team("Z");
+
+        let mut allocation = SlotAllocation::new();
+        allocation.assign("grpA", "3-A").assign("grpB", "3-B");
+
+        let mut slots = SlotAssignments::new().with_slot("3-B", occupant.clone());
+        let error = allocation
+            .apply([("grpA", &a), ("grpB", &b)], &mut slots)
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            AllocationError::SlotOccupied {
+                slot: SlotId::new("3-B"),
+                team_id: "Z".to_owned(),
+                entry_id: "grpB".to_owned(),
+            }
+        );
+        // Validation happens before mutation: "3-A" must still be empty and
+        // the pre-existing occupant untouched.
+        assert!(slots.get(&SlotId::new("3-A")).is_none());
+        assert_eq!(slots.get(&SlotId::new("3-B")).unwrap().id(), "Z");
     }
 }
