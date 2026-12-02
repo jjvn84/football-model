@@ -74,7 +74,7 @@ use std::fmt;
 use std::ops::RangeInclusive;
 
 use crate::group::Group;
-use crate::ranking::Ranking;
+use crate::ranking::{Criterion, Ranking};
 use crate::table::{Table, TableRow};
 use crate::team::{SharedTeam, Team};
 
@@ -866,6 +866,34 @@ impl BestThirdRules {
     /// The result concerns the best-third route only. A team that is assured
     /// of a top-two finish is reported as [`BestThirdStatus::NotApplicable`].
     pub fn status(&self, tables: &[&Table], team_id: &str) -> Option<BestThirdStatus> {
+        self.status_impl(tables, team_id, None, 0)
+    }
+
+    /// Like [`status`](Self::status), but uses `ranking` and a goal cap to
+    /// tighten the comparison with other groups.
+    ///
+    /// The goal cap is only used for goal-derived criteria (goal difference,
+    /// goals for and goals away); results with more goals for a team are not
+    /// considered. A rival is only dropped from the "possibly ahead" count
+    /// when every team that could finish third in its group is provably
+    /// behind the target, so the result stays sound within that cap.
+    pub fn status_with_ranking(
+        &self,
+        tables: &[&Table],
+        team_id: &str,
+        ranking: &Ranking,
+        goal_cap: u8,
+    ) -> Option<BestThirdStatus> {
+        self.status_impl(tables, team_id, Some(ranking), goal_cap)
+    }
+
+    fn status_impl(
+        &self,
+        tables: &[&Table],
+        team_id: &str,
+        ranking: Option<&Ranking>,
+        goal_cap: u8,
+    ) -> Option<BestThirdStatus> {
         let own_index = tables
             .iter()
             .position(|table| table.row_by_id(team_id).is_some())?;
@@ -892,15 +920,45 @@ impl BestThirdRules {
                 continue;
             }
 
-            if let Some(points) = current_third_points(table)
-                && points > team_best_points
-            {
-                definitely_ahead += 1;
+            let current_points = current_third_points(table);
+            let max_points = max_third_points_exact(table).or_else(|| max_third_points(table));
+
+            let mut definitely = current_points.is_some_and(|points| points > team_best_points);
+            let mut maybe = definitely;
+
+            if max_points.is_some_and(|points| points >= team_worst_points) {
+                if let (Some(ranking), Some(target_row)) = (ranking, own_table.row_by_id(team_id)) {
+                    let candidates: Vec<&TableRow> = table
+                        .rows()
+                        .iter()
+                        .filter(|candidate| {
+                            PositionBounds::calculate(table, candidate.team().id())
+                                .is_some_and(|bounds| bounds.best() <= 3 && bounds.worst() >= 3)
+                        })
+                        .collect();
+                    let mut all_ahead = !candidates.is_empty();
+                    for rival in candidates {
+                        match compare_rows_bounded(
+                            target_row, own_table, rival, table, ranking, goal_cap,
+                        ) {
+                            Domination::TargetAhead => all_ahead = false,
+                            Domination::RivalAhead => maybe = true,
+                            Domination::Unknown => {
+                                all_ahead = false;
+                                maybe = true;
+                            }
+                        }
+                    }
+                    definitely |= all_ahead;
+                } else {
+                    maybe = true;
+                }
             }
 
-            if let Some(points) = max_third_points(table)
-                && points >= team_worst_points
-            {
+            if definitely {
+                definitely_ahead += 1;
+            }
+            if maybe {
                 possibly_ahead += 1;
             }
         }
@@ -1125,6 +1183,156 @@ fn max_third_points(table: &Table) -> Option<u32> {
 
     maxima.sort_unstable_by(|left, right| right.cmp(left));
     maxima.get(2).copied()
+}
+
+fn third_highest_points(table: &Table) -> Option<u32> {
+    let mut points: Vec<u32> = table.rows().iter().map(|row| row.points()).collect();
+    points.sort_unstable_by(|left, right| right.cmp(left));
+    points.get(2).copied()
+}
+
+/// The highest points total the third-placed team can reach, enumerating only
+/// win/draw/loss outcomes for the group's remaining matches.
+///
+/// This is tighter than `max_third_points`: two clubs that still play each
+/// other cannot both earn three points from that match. Only `3^n` outcomes
+/// are considered (six matches in a four-team group), so this is cheap enough
+/// to use from the conservative status calculation.
+fn max_third_points_exact(table: &Table) -> Option<u32> {
+    if table.rows().len() < 3 {
+        return None;
+    }
+
+    let remaining: Vec<usize> = table
+        .matches()
+        .iter()
+        .enumerate()
+        .filter(|(_, fixture)| fixture.score().is_none())
+        .map(|(index, _)| index)
+        .collect();
+
+    let mut best = third_highest_points(table).unwrap_or(0);
+    let mut simulation = table.clone();
+    search_max_third_points(&mut simulation, &remaining, 0, &mut best);
+    Some(best)
+}
+
+fn search_max_third_points(table: &mut Table, remaining: &[usize], depth: usize, best: &mut u32) {
+    if depth == remaining.len() {
+        if let Some(points) = third_highest_points(table) {
+            *best = (*best).max(points);
+        }
+        return;
+    }
+
+    if max_third_points(table).is_some_and(|upper| upper <= *best) {
+        return;
+    }
+
+    for score in [(1u8, 0u8), (0, 0), (0, 1)] {
+        table.set_match_score(remaining[depth], Some(score));
+        table.refresh();
+        search_max_third_points(table, remaining, depth + 1, best);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ValueBounds {
+    min: i64,
+    max: i64,
+}
+
+impl ValueBounds {
+    fn exact(value: i64) -> Self {
+        Self {
+            min: value,
+            max: value,
+        }
+    }
+}
+
+fn criterion_bounds(
+    row: &TableRow,
+    table: &Table,
+    criterion: Criterion,
+    goal_cap: u8,
+) -> ValueBounds {
+    let remaining = i64::from(remaining_matches(table, row.team().id()));
+    let goals = i64::from(goal_cap) * remaining;
+    match criterion {
+        Criterion::Points => ValueBounds {
+            min: i64::from(row.points()),
+            max: i64::from(row.points()) + 3 * remaining,
+        },
+        Criterion::GoalsDifference => ValueBounds {
+            min: i64::from(row.goals_difference()) - goals,
+            max: i64::from(row.goals_difference()) + goals,
+        },
+        Criterion::GoalsFor => ValueBounds {
+            min: i64::from(row.goals_for()),
+            max: i64::from(row.goals_for()) + goals,
+        },
+        Criterion::GoalsAway => ValueBounds {
+            min: i64::from(row.goals_away()),
+            max: i64::from(row.goals_away()) + goals,
+        },
+        Criterion::Wins => ValueBounds {
+            min: i64::from(row.won()),
+            max: i64::from(row.won()) + remaining,
+        },
+        Criterion::AwayWins => ValueBounds {
+            min: i64::from(row.wins_away()),
+            max: i64::from(row.wins_away()) + remaining,
+        },
+        Criterion::Tiebreak => ValueBounds::exact(i64::from(row.tiebreak())),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Domination {
+    TargetAhead,
+    RivalAhead,
+    Unknown,
+}
+
+/// Compares a target row with a rival row using bounds on every criterion.
+/// Head-to-head children are ignored: third-place teams from different groups
+/// never play each other, so those criteria fall through to their successors.
+fn compare_rows_bounded(
+    target: &TableRow,
+    target_table: &Table,
+    rival: &TableRow,
+    rival_table: &Table,
+    ranking: &Ranking,
+    goal_cap: u8,
+) -> Domination {
+    let mut current = ranking;
+    loop {
+        let criterion = current.criterion();
+        let ours = criterion_bounds(target, target_table, criterion, goal_cap);
+        let theirs = criterion_bounds(rival, rival_table, criterion, goal_cap);
+
+        if theirs.max < ours.min {
+            return Domination::TargetAhead;
+        }
+        if theirs.min > ours.max {
+            return Domination::RivalAhead;
+        }
+        if ours.min != ours.max || theirs.min != theirs.max {
+            return Domination::Unknown;
+        }
+
+        let Some(next) = current.successor() else {
+            break;
+        };
+        current = next;
+    }
+
+    match target.team().id().cmp(rival.team().id()) {
+        Ordering::Less => Domination::TargetAhead,
+        Ordering::Greater => Domination::RivalAhead,
+        Ordering::Equal => Domination::Unknown,
+    }
 }
 
 struct BestThirdSearch<'a> {
@@ -1365,6 +1573,14 @@ mod tests {
         table.add_match(Match::unplayed(None, r1, r2)).unwrap();
         table.refresh();
         table
+    }
+
+    #[test]
+    fn third_place_maximum_accounts_for_rivals_playing_each_other() {
+        let table = rivals_play_each_other_table();
+
+        assert_eq!(max_third_points(&table), Some(6));
+        assert_eq!(max_third_points_exact(&table), Some(4));
     }
 
     #[test]

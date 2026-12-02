@@ -196,7 +196,12 @@ slots and still-possible slots. The calculation is points-only: it assumes a
 team loses every remaining match and every rival wins every remaining match,
 so it never claims a team is assured when it is not. For tournaments with best
 third-placed teams, `BestThirdRules` provides the corresponding group-spanning
-status.
+status. `status_with_ranking` refines that status without enumerating
+scenarios: it computes the maximum points a group's third-placed team can
+reach by trying only win/draw/loss outcomes for that group's remaining matches,
+and compares rows using bounds on each ranking criterion (within a goal cap).
+It can prove more guarantees and eliminations earlier than the points-only
+calculation, while still returning `Possible` when the result is undecided.
 
 ### Exact scenarios
 

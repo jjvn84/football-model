@@ -1,6 +1,6 @@
 use football_model::{
     BestThirdRules, BestThirdStatus, ExactError, ExactOptions, Group, Match, QualificationRules,
-    Ranking, Team,
+    Ranking, Table, Team,
 };
 
 fn four_team_group(id: &str, results: &[(usize, usize, u8, u8)]) -> Group {
@@ -334,6 +334,26 @@ fn exact_best_third_respects_a_custom_ranking() {
                 ExactOptions::default(),
             )
             .unwrap(),
+        Some(BestThirdStatus::Guaranteed)
+    );
+}
+
+#[test]
+fn bounded_best_third_status_uses_the_supplied_ranking() {
+    let a = group_with_third_record("A", 10, 15);
+    let b = group_with_third_record("B", 7, 2);
+    let tables: Vec<&Table> = [&a, &b].iter().map(|group| group.table()).collect();
+    let rules = BestThirdRules::new(1);
+    let by_points = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
+
+    assert_eq!(
+        rules.status_with_ranking(&tables, "A3", &by_points, 4),
+        Some(BestThirdStatus::Eliminated)
+    );
+
+    let by_goals_for = Ranking::from_strategy("Points,GoalsFor").unwrap();
+    assert_eq!(
+        rules.status_with_ranking(&tables, "A3", &by_goals_for, 4),
         Some(BestThirdStatus::Guaranteed)
     );
 }
