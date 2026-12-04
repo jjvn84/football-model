@@ -59,6 +59,11 @@ assert_eq!(leader.points(), 3);
 assert_eq!(leader.goals_difference(), 2);
 ```
 
+Each match has an ID. By default it is derived from the teams (`A-B`), available
+as `pairing_id()`. A competition can set its own schedule ID with
+`.with_id("M73")` or `.with_match_number(73)`; `id()` then returns that ID and
+`custom_id()` reports it explicitly.
+
 Matches can also carry an explicit kick-off time with a UTC offset, venue
 metadata, and a ranking selected by named strategy:
 

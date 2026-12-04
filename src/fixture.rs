@@ -248,6 +248,7 @@ pub struct Match {
     penalties: Option<(u8, u8)>,
     city: Option<String>,
     stadium: Option<String>,
+    custom_id: Option<String>,
 }
 
 impl Match {
@@ -273,6 +274,7 @@ impl Match {
             penalties: None,
             city: None,
             stadium: None,
+            custom_id: None,
         }
     }
 
@@ -362,8 +364,36 @@ impl Match {
         self.stadium.as_deref()
     }
 
-    /// A stable ID in the form `HOME-GUEST`, e.g. `RMA-BAR`.
+    /// The ID of this match in its competition schedule, when one was set.
+    ///
+    /// Use [`with_id`](Self::with_id) or [`with_match_number`](Self::with_match_number)
+    /// to set it. When no custom ID is set, [`id`](Self::id) falls back to the
+    /// pairing ID.
+    pub fn custom_id(&self) -> Option<&str> {
+        self.custom_id.as_deref()
+    }
+
+    /// Sets the competition's ID for this match, such as `A1`, `M73` or `FINAL`.
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.custom_id = Some(id.into());
+        self
+    }
+
+    /// Sets a numeric match number as the competition ID.
+    pub fn with_match_number(self, number: u32) -> Self {
+        self.with_id(number.to_string())
+    }
+
+    /// The match ID: the custom competition ID if set, otherwise the pairing ID.
     pub fn id(&self) -> String {
+        self.custom_id.clone().unwrap_or_else(|| self.pairing_id())
+    }
+
+    /// A short ID derived from the team IDs, in the form `HOME-GUEST`, e.g.
+    /// `RMA-BAR`.
+    ///
+    /// This remains available even when a custom competition ID is set.
+    pub fn pairing_id(&self) -> String {
         format!("{}-{}", self.home_team.id(), self.guest_team.id())
     }
 
@@ -504,11 +534,32 @@ mod tests {
     }
 
     #[test]
-    fn match_id_is_derived_from_team_ids() {
+    fn pairing_id_is_derived_from_team_ids() {
         let (a, b) = teams();
         let fixture = Match::unplayed(None, a, b);
 
+        assert_eq!(fixture.pairing_id(), "A-B");
         assert_eq!(fixture.id(), "A-B");
+        assert_eq!(fixture.custom_id(), None);
+    }
+
+    #[test]
+    fn custom_id_overrides_the_pairing_id() {
+        let (a, b) = teams();
+        let fixture = Match::unplayed(None, a, b).with_id("M73");
+
+        assert_eq!(fixture.custom_id(), Some("M73"));
+        assert_eq!(fixture.id(), "M73");
+        assert_eq!(fixture.pairing_id(), "A-B");
+    }
+
+    #[test]
+    fn match_number_becomes_the_custom_id() {
+        let (a, b) = teams();
+        let fixture = Match::unplayed(None, a, b).with_match_number(73);
+
+        assert_eq!(fixture.id(), "73");
+        assert_eq!(fixture.pairing_id(), "A-B");
     }
 
     #[test]
