@@ -425,6 +425,27 @@ impl Match {
         self.guest_score = None;
     }
 
+    /// Adjusts one side of an optional score, returning the next score.
+    ///
+    /// `side` is `0` for the home team and `1` for the guest team. Decrementing
+    /// a side that is already at zero clears the whole result, so an edited
+    /// match can return to "not played" instead of becoming a 0–0 draw.
+    /// Increments saturate at `u8::MAX`.
+    pub fn bump_score(score: Option<(u8, u8)>, side: usize, delta: i8) -> Option<(u8, u8)> {
+        assert!(side < 2, "side must be 0 (home) or 1 (guest)");
+        let (home, guest) = score.unwrap_or((0, 0));
+        let mut values = [home, guest];
+        if delta < 0 {
+            if values[side] == 0 {
+                return None;
+            }
+            values[side] -= 1;
+        } else {
+            values[side] = values[side].saturating_add(delta as u8);
+        }
+        Some((values[0], values[1]))
+    }
+
     /// Sets or removes the penalty shoot-out score.
     pub fn set_penalties(&mut self, penalties: Option<(u8, u8)>) {
         self.penalties = penalties;
@@ -560,6 +581,14 @@ mod tests {
 
         assert_eq!(fixture.id(), "73");
         assert_eq!(fixture.pairing_id(), "A-B");
+    }
+
+    #[test]
+    fn bump_score_clears_a_result_at_zero() {
+        assert_eq!(Match::bump_score(None, 0, 1), Some((1, 0)));
+        assert_eq!(Match::bump_score(Some((1, 0)), 0, -1), Some((0, 0)));
+        assert_eq!(Match::bump_score(Some((0, 0)), 1, -1), None);
+        assert_eq!(Match::bump_score(Some((2, 1)), 1, -1), Some((2, 0)));
     }
 
     #[test]

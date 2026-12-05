@@ -16,7 +16,8 @@
 //! * [`BestThirdRules`] — conservative and exact best-third calculations
 //!   across groups.
 //! * [`Bracket`] — knockout stage definitions and resolution from
-//!   qualification slots and recorded results.
+//!   qualification slots and recorded results, including optional two-legged
+//!   ties with away-goals tie-breaking.
 //!
 //! # Quick start
 //!
@@ -107,14 +108,14 @@ pub mod team;
 
 pub use bracket::{
     AllocationError, Bracket, BracketError, BracketFixture, BracketMatch, BracketMatchId,
-    BracketOutcome, BracketResolution, BracketResults, Participant, SlotAllocation,
-    SlotAssignments,
+    BracketOutcome, BracketResolution, BracketResults, FirstLegHost, LegFormat, LegIndex,
+    Participant, SlotAllocation, SlotAssignments, TieDecision, TieLegs,
 };
 pub use fixture::{Match, MatchDate, MatchResult};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
 pub use qualification::{
     BestThirdRules, BestThirdStatus, ExactError, ExactOptions, PositionBounds, QualificationRules,
-    QualificationSlot, SlotId, TeamQualification, ThirdPlaceStanding,
+    QualificationSlot, QualificationStatus, SlotId, TeamQualification, ThirdPlaceStanding,
 };
 pub use ranking::{Criterion, Ranking, RankingParseError, RankingStrategy};
 pub use table::{Table, TableError, TableRow};

@@ -887,6 +887,50 @@ impl BestThirdRules {
         self.status_impl(tables, team_id, Some(ranking), goal_cap)
     }
 
+    /// Calculates best-third status with the bounded comparison first and the
+    /// exact search only for cases it leaves undecided.
+    ///
+    /// The bounded step uses `options.max_goals_per_team()` as its goal cap and
+    /// expects refreshed tables. The exact step clones and refreshes its own
+    /// tables; when its limits are exceeded, the bounded result is returned.
+    /// Returns `None` only when `team_id` is in none of the tables.
+    pub fn status_with_fallback(
+        &self,
+        tables: &[&Table],
+        team_id: &str,
+        ranking: &Ranking,
+        options: ExactOptions,
+    ) -> Option<BestThirdStatus> {
+        let bounded =
+            self.status_with_ranking(tables, team_id, ranking, options.max_goals_per_team());
+        if matches!(
+            bounded,
+            Some(BestThirdStatus::Guaranteed)
+                | Some(BestThirdStatus::Eliminated)
+                | Some(BestThirdStatus::NotApplicable)
+        ) {
+            return bounded;
+        }
+
+        self.status_exact_with_ranking(tables, team_id, ranking, options)
+            .ok()
+            .flatten()
+            .or(bounded)
+    }
+
+    /// Convenience wrapper around [`status_with_fallback`](Self::status_with_fallback)
+    /// for groups.
+    pub fn status_in_groups_with_fallback(
+        &self,
+        groups: &[&Group],
+        team_id: &str,
+        ranking: &Ranking,
+        options: ExactOptions,
+    ) -> Option<BestThirdStatus> {
+        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        self.status_with_fallback(&tables, team_id, ranking, options)
+    }
+
     fn status_impl(
         &self,
         tables: &[&Table],
@@ -1157,6 +1201,67 @@ pub enum BestThirdStatus {
     /// The conservative calculation may still report [`Possible`](Self::Possible)
     /// when goal difference or another tie-breaker could decide the race.
     Eliminated,
+}
+
+/// A team's overall qualification outcome across its group position and the
+/// best-third route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum QualificationStatus {
+    /// The team is assured of finishing first in its group.
+    GroupWinner,
+    /// The team is assured of finishing second in its group.
+    GroupRunnerUp,
+    /// The team is assured of a top-two finish, but not of which position.
+    TopTwo,
+    /// The team is assured of qualifying as a best third-placed team.
+    BestThird,
+    /// The team cannot qualify by either route.
+    Eliminated,
+    /// No qualification route is settled yet.
+    Undecided,
+}
+
+impl QualificationStatus {
+    /// Combines a team's group qualification with its best-third status.
+    pub fn combine(qualification: &TeamQualification, third: Option<BestThirdStatus>) -> Self {
+        let bounds = qualification.bounds();
+        if bounds.best() == 1 && bounds.worst() == 1 {
+            return Self::GroupWinner;
+        }
+        if bounds.best() == 2 && bounds.worst() == 2 {
+            return Self::GroupRunnerUp;
+        }
+        if bounds.worst() <= 2 {
+            return Self::TopTwo;
+        }
+        if third == Some(BestThirdStatus::Guaranteed) {
+            return Self::BestThird;
+        }
+        if qualification.possible().is_empty() && third == Some(BestThirdStatus::Eliminated) {
+            return Self::Eliminated;
+        }
+        Self::Undecided
+    }
+
+    /// Whether this status guarantees a place in the next stage.
+    pub fn is_qualified(self) -> bool {
+        matches!(
+            self,
+            Self::GroupWinner | Self::GroupRunnerUp | Self::TopTwo | Self::BestThird
+        )
+    }
+
+    /// A short badge label for this status, empty when it is undecided.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GroupWinner => "Qualified (1st)",
+            Self::GroupRunnerUp => "Qualified (2nd)",
+            Self::TopTwo => "Qualified",
+            Self::BestThird => "Qualified (best third)",
+            Self::Eliminated => "Eliminated",
+            Self::Undecided => "",
+        }
+    }
 }
 
 fn remaining_matches(table: &Table, team_id: &str) -> u32 {
@@ -1658,6 +1763,48 @@ mod tests {
             assert_eq!(conservative.guaranteed(), exact.guaranteed());
             assert_eq!(conservative.possible(), exact.possible());
         }
+    }
+
+    #[test]
+    fn qualification_status_combines_group_and_best_third() {
+        let a = team("A");
+        let b = team("B");
+        let c = team("C");
+        let d = team("D");
+        let mut table = Table::new(Ranking::goals_difference());
+        for team in [&a, &b, &c, &d] {
+            table.add_team(team.clone());
+        }
+        for (home, guest) in [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)] {
+            table
+                .add_match(Match::played(None, home.clone(), guest.clone(), 1, 0))
+                .unwrap();
+        }
+        table.refresh();
+
+        let rules =
+            QualificationRules::new()
+                .slot("W", "Winner", 1..=1)
+                .slot("R", "Runner-up", 2..=2);
+        let statuses = rules.qualify_table(&table);
+
+        let winner = statuses
+            .iter()
+            .find(|entry| entry.team_id() == "A")
+            .unwrap();
+        let status = QualificationStatus::combine(winner, None);
+        assert_eq!(status, QualificationStatus::GroupWinner);
+        assert!(status.is_qualified());
+        assert_eq!(status.label(), "Qualified (1st)");
+
+        let last = statuses
+            .iter()
+            .find(|entry| entry.team_id() == "D")
+            .unwrap();
+        assert_eq!(
+            QualificationStatus::combine(last, Some(BestThirdStatus::Eliminated)),
+            QualificationStatus::Eliminated
+        );
     }
 
     #[test]

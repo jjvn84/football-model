@@ -143,6 +143,17 @@ impl Group {
         Ok(())
     }
 
+    /// Clears the score and shoot-out of every match in the group and
+    /// recalculates the table.
+    pub fn clear_results(&mut self) {
+        for (index, fixture) in self.matches.iter_mut().enumerate() {
+            fixture.clear_score();
+            fixture.set_penalties(None);
+            self.table.set_match_score(index, None);
+        }
+        self.table.refresh();
+    }
+
     /// Sets a team's manual tie-breaker value and recalculates the table.
     pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
         self.table.set_tiebreak(team_id, value)
@@ -420,6 +431,27 @@ impl From<TableError> for CrossTableError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_results_marks_every_match_unplayed() {
+        let mut group = Group::new("test", "Test", Ranking::goals_difference());
+        let a = group.add_team(Team::new("A", "A"));
+        let b = group.add_team(Team::new("B", "B"));
+        group
+            .add_match(Match::played(None, a, b, 2, 1).with_penalties(4, 3))
+            .unwrap();
+
+        group.clear_results();
+
+        assert!(group.matches().iter().all(|fixture| !fixture.is_played()));
+        assert!(
+            group
+                .matches()
+                .iter()
+                .all(|fixture| fixture.penalties().is_none())
+        );
+        assert_eq!(group.table().rows()[0].played(), 0);
+    }
 
     #[test]
     fn parses_a_small_cross_table() {

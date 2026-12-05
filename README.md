@@ -290,8 +290,15 @@ assert_eq!(resolution.unresolved()[0].as_str(), "FINAL");
 A match stays unresolved while a slot is missing or a feeder match has no
 recorded result. Duplicate IDs, references to unknown matches, dependency
 cycles and the same team on both sides are reported as `BracketError`.
-For two-legged ties, record the aggregate outcome—including a penalty
-shoot-out—as one `BracketOutcome`.
+
+Two-legged ties are opt-in: `.with_two_legs()` configures home/away order and
+`LegFormat::two_legged().with_away_goals(true)` enables the away-goals rule.
+`BracketFixture::to_legs` produces the two unplayed matches in the right order,
+and `BracketResults::record_legs` derives the winner from aggregate score, then
+away goals, then a penalty shoot-out on the second leg. It inserts a normal
+`BracketOutcome`, so later rounds resolve exactly as for single-match ties.
+`Bracket::resolve_results` rebuilds single-match outcomes from score and penalty
+maps in bracket order.
 
 Bracket routing deliberately lives outside `Group`: a group only says which
 destination each position reaches, while the bracket decides which two

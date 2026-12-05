@@ -311,6 +311,25 @@ fn exact_best_third_uses_remaining_matches() {
 }
 
 #[test]
+fn fallback_best_third_status_uses_the_exact_search() {
+    let a = group_with_remaining_third_match();
+    let b = group_with_third_record("B", 1, 40);
+    let groups = [&a, &b];
+    let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+    let rules = BestThirdRules::new(1);
+    let ranking = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
+
+    let expected = rules
+        .status_exact_with_ranking(&tables, "A3", &ranking, ExactOptions::default())
+        .unwrap();
+    assert_eq!(
+        rules.status_with_fallback(&tables, "A3", &ranking, ExactOptions::default()),
+        expected
+    );
+    assert_eq!(expected, Some(BestThirdStatus::Guaranteed));
+}
+
+#[test]
 fn exact_best_third_respects_a_custom_ranking() {
     let a = group_with_third_record("A", 10, 15);
     let b = group_with_third_record("B", 7, 2);
