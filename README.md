@@ -297,8 +297,20 @@ Two-legged ties are opt-in: `.with_two_legs()` configures home/away order and
 and `BracketResults::record_legs` derives the winner from aggregate score, then
 away goals, then a penalty shoot-out on the second leg. It inserts a normal
 `BracketOutcome`, so later rounds resolve exactly as for single-match ties.
+`TieLegs::aggregate` reports the aggregate score, and `TieDecision` formats its
+own explanation via `Display`.
+
 `Bracket::resolve_results` rebuilds single-match outcomes from score and penalty
-maps in bracket order.
+maps in bracket order. `Bracket::resolve_leg_results` does the same for mixed
+brackets: it accepts per-leg `LegResult` values keyed by `"{match_id}:{leg}"`
+(and bare match IDs for single matches) and applies the same aggregate, away
+goals and shoot-out rules through `record_legs`.
+
+For a live or editable tie, `TieProgress` accepts one leg at a time before the
+tie is complete. `status()` reports `NotStarted`, `AwaitingSecondLeg`,
+`AwaitingPenalties` or `Decided(TieDecision)`; `aggregate()` and `away_goals()`
+return running totals; `winner()` stays `None` until the tie is decided; and
+`record_into` writes the finished tie into `BracketResults`.
 
 Bracket routing deliberately lives outside `Group`: a group only says which
 destination each position reaches, while the bracket decides which two
