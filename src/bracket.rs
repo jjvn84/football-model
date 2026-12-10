@@ -289,6 +289,10 @@ impl LegResult {
     }
 
     /// Adds a shoot-out score, from the tie's home participant's perspective.
+    ///
+    /// A shoot-out belongs to the second leg. Supplying penalties on a first leg
+    /// is rejected by [`BracketResults::record_legs`] and
+    /// [`Bracket::resolve_leg_results`].
     pub fn with_penalties(mut self, penalties: (u8, u8)) -> Self {
         self.penalties = Some(penalties);
         self
@@ -594,7 +598,38 @@ impl TieProgress {
             }
         }
 
+        let LegFormat::TwoLegged { first_leg_host, .. } = self.fixture.leg_format() else {
+            return Err(BracketError::LegFormatMismatch {
+                match_id: self.fixture.id().clone(),
+                expected: LegFormat::two_legged(),
+                found: self.fixture.leg_format(),
+            });
+        };
+        let expected_home = expected_leg_home(&self.fixture, first_leg_host, index);
+        if leg.home_team().id() != expected_home.id() {
+            return Err(BracketError::LegHostMismatch {
+                match_id: self.fixture.id().clone(),
+                leg: index,
+                expected_home: expected_home.id().to_owned(),
+                found_home: leg.home_team().id().to_owned(),
+            });
+        }
+
         Ok(())
+    }
+}
+
+/// The team that must host a leg for the configured first-leg host.
+fn expected_leg_home(
+    fixture: &BracketFixture,
+    first_leg_host: FirstLegHost,
+    index: LegIndex,
+) -> &Team {
+    match (first_leg_host, index) {
+        (FirstLegHost::Home, LegIndex::First) | (FirstLegHost::Away, LegIndex::Second) => {
+            fixture.home()
+        }
+        _ => fixture.away(),
     }
 }
 
@@ -794,10 +829,16 @@ impl Bracket {
 
     /// Rebuilds recorded outcomes from per-match score and penalty maps.
     ///
-    /// Matches are processed in bracket order, so a later round only gets a
-    /// result once its participants are known. Unplayed matches, draws without
-    /// a shoot-out and ties whose participants cannot be resolved are skipped.
-    /// Only structural bracket errors are returned.
+    /// This method is for single-match ties. Matches may be defined in any
+    /// order; the rebuild walks the dependency graph so feeders are resolved
+    /// before the matches that use their winners or losers. Unplayed matches,
+    /// draws without a shoot-out and ties whose participants cannot be resolved
+    /// are skipped.
+    ///
+    /// A two-legged tie is reported as
+    /// [`BracketError::TwoLeggedTieInSingleMatchResults`]; use
+    /// [`Bracket::resolve_leg_results`] for brackets containing two-legged
+    /// ties.
     pub fn resolve_results(
         &self,
         slots: &SlotAssignments,
@@ -806,7 +847,12 @@ impl Bracket {
     ) -> Result<BracketResults, BracketError> {
         let mut results = BracketResults::new();
 
-        for definition in &self.matches {
+        for definition in self.ordered_matches()? {
+            if definition.is_two_legged() {
+                return Err(BracketError::TwoLeggedTieInSingleMatchResults(
+                    definition.id().clone(),
+                ));
+            }
             let id = definition.id().as_str();
             let Some(Some(score)) = scores.get(id) else {
                 continue;
@@ -849,10 +895,12 @@ impl Bracket {
     /// so the same stored result works regardless of which side hosts the first
     /// leg.
     ///
-    /// Matches are processed in bracket order, so later rounds see the winners
-    /// of earlier ties. Ties without both legs, draws without a shoot-out and
-    /// ties whose participants cannot be resolved are skipped. Only structural
-    /// bracket errors are returned.
+    /// Matches may be defined in any order; the rebuild walks the dependency
+    /// graph so feeders are resolved before the matches that use their winners
+    /// or losers. Ties without both legs, draws without a shoot-out and ties
+    /// whose participants cannot be resolved are skipped. Invalid leg data,
+    /// such as a shoot-out attached to the first leg, is returned as a
+    /// [`BracketError`].
     pub fn resolve_leg_results(
         &self,
         slots: &SlotAssignments,
@@ -860,7 +908,7 @@ impl Bracket {
     ) -> Result<BracketResults, BracketError> {
         let mut results = BracketResults::new();
 
-        for definition in &self.matches {
+        for definition in self.ordered_matches()? {
             let id = definition.id().as_str();
             let resolution = self.resolve(slots, &results)?;
             let Some(fixture) = resolution
@@ -881,9 +929,15 @@ impl Bracket {
 
                     let first = build_leg(fixture, *first, first_leg_host == FirstLegHost::Home);
                     let second = build_leg(fixture, *second, first_leg_host == FirstLegHost::Away);
-                    // A level tie without a shoot-out has no winner yet, so it
-                    // is simply left out of the results.
-                    let _ = results.record_legs(id, fixture, first, second);
+                    match results.record_legs(id, fixture, first, second) {
+                        Ok(()) => {}
+                        // A level tie without a shoot-out has no winner yet, so
+                        // it is simply left out of the results.
+                        Err(BracketError::TieHasNoWinner(_)) => {}
+                        // Everything else is invalid input and should not be
+                        // hidden behind an empty result set.
+                        Err(error) => return Err(error),
+                    }
                 }
                 LegFormat::Single => {
                     let Some(result) = legs.get(id).or_else(|| legs.get(&format!("{id}:1"))) else {
@@ -898,6 +952,43 @@ impl Bracket {
         }
 
         Ok(results)
+    }
+
+    /// Returns the bracket matches in dependency order.
+    ///
+    /// Every match appears after the matches whose winners or losers it uses.
+    fn ordered_matches(&self) -> Result<Vec<&BracketMatch>, BracketError> {
+        self.validate()?;
+
+        let mut order = Vec::with_capacity(self.matches.len());
+        let mut visited = HashSet::new();
+        for bracket_match in &self.matches {
+            self.visit_in_order(bracket_match.id(), &mut visited, &mut order);
+        }
+        Ok(order)
+    }
+
+    fn visit_in_order<'a>(
+        &'a self,
+        id: &BracketMatchId,
+        visited: &mut HashSet<BracketMatchId>,
+        order: &mut Vec<&'a BracketMatch>,
+    ) {
+        if !visited.insert(id.clone()) {
+            return;
+        }
+
+        let bracket_match = self
+            .match_by_id(id.as_str())
+            .expect("validated bracket match IDs must exist");
+
+        for participant in [bracket_match.home(), bracket_match.away()] {
+            if let Participant::Winner(dependency) | Participant::Loser(dependency) = participant {
+                self.visit_in_order(dependency, visited, order);
+            }
+        }
+
+        order.push(bracket_match);
     }
 
     fn validate(&self) -> Result<(), BracketError> {
@@ -1300,8 +1391,9 @@ impl BracketResults {
     ///
     /// The winner is decided by aggregate score, then by away goals when the
     /// format enables them, then by a penalty shoot-out on the second leg.
-    /// Both legs must be played and contain exactly the tie's two teams. All
-    /// validation happens before anything is written.
+    /// Both legs must be played and contain exactly the tie's two teams, and
+    /// their home sides must follow [`FirstLegHost`]. All validation happens
+    /// before anything is written.
     pub fn record_legs(
         &mut self,
         id: impl Into<BracketMatchId>,
@@ -1337,6 +1429,15 @@ impl BracketResults {
                         team_id: team.to_owned(),
                     });
                 }
+            }
+            let expected_home = expected_leg_home(fixture, first_leg_host, leg_index);
+            if leg.home_team().id() != expected_home.id() {
+                return Err(BracketError::LegHostMismatch {
+                    match_id: id.clone(),
+                    leg: leg_index,
+                    expected_home: expected_home.id().to_owned(),
+                    found_home: leg.home_team().id().to_owned(),
+                });
             }
         }
 
@@ -1581,6 +1682,19 @@ pub enum BracketError {
         /// The format configured on the bracket match.
         found: LegFormat,
     },
+    /// A leg is hosted by the wrong participant for the configured format.
+    LegHostMismatch {
+        /// The affected bracket match.
+        match_id: BracketMatchId,
+        /// The leg with the unexpected host.
+        leg: LegIndex,
+        /// The team that should be at home.
+        expected_home: String,
+        /// The team that is actually at home.
+        found_home: String,
+    },
+    /// A two-legged tie was passed to single-match result resolution.
+    TwoLeggedTieInSingleMatchResults(BracketMatchId),
     /// Both legs carry a penalty shoot-out, so the shoot-out is ambiguous.
     AmbiguousPenalties(BracketMatchId),
     /// The tie is level on aggregate and away goals and has no shoot-out winner.
@@ -1624,6 +1738,19 @@ impl fmt::Display for BracketError {
             } => write!(
                 f,
                 "bracket match \"{match_id}\" needs {expected:?} but is configured as {found:?}"
+            ),
+            Self::LegHostMismatch {
+                match_id,
+                leg,
+                expected_home,
+                found_home,
+            } => write!(
+                f,
+                "the {leg} leg of bracket match \"{match_id}\" should be hosted by \"{expected_home}\", but \"{found_home}\" is at home"
+            ),
+            Self::TwoLeggedTieInSingleMatchResults(id) => write!(
+                f,
+                "bracket match \"{id}\" is two-legged; use Bracket::resolve_leg_results instead of Bracket::resolve_results"
             ),
             Self::AmbiguousPenalties(id) => write!(
                 f,
@@ -2506,6 +2633,230 @@ mod tests {
                 ..
             })
         ));
+        assert_eq!(progress.status(), TieStatus::NotStarted);
+    }
+
+    #[test]
+    fn resolve_results_uses_dependency_order() {
+        let bracket = Bracket::new()
+            .with_match(BracketMatch::new(
+                "FINAL",
+                Participant::winner("SF1"),
+                Participant::winner("SF2"),
+            ))
+            .with_match(BracketMatch::new(
+                "SF1",
+                Participant::team(team("A")),
+                Participant::team(team("B")),
+            ))
+            .with_match(BracketMatch::new(
+                "SF2",
+                Participant::team(team("C")),
+                Participant::team(team("D")),
+            ));
+
+        let mut scores = HashMap::new();
+        scores.insert("SF1".to_owned(), Some((1, 0)));
+        scores.insert("SF2".to_owned(), Some((2, 0)));
+        scores.insert("FINAL".to_owned(), Some((1, 0)));
+
+        let results = bracket
+            .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
+            .unwrap();
+
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results
+                .get(&BracketMatchId::new("FINAL"))
+                .unwrap()
+                .winner()
+                .id(),
+            "A"
+        );
+    }
+
+    #[test]
+    fn resolve_results_routes_losers_in_dependency_order() {
+        let bracket = Bracket::new()
+            .with_match(BracketMatch::new(
+                "THIRD",
+                Participant::loser("SF1"),
+                Participant::loser("SF2"),
+            ))
+            .with_match(BracketMatch::new(
+                "SF1",
+                Participant::team(team("A")),
+                Participant::team(team("B")),
+            ))
+            .with_match(BracketMatch::new(
+                "SF2",
+                Participant::team(team("C")),
+                Participant::team(team("D")),
+            ));
+
+        let mut scores = HashMap::new();
+        scores.insert("SF1".to_owned(), Some((1, 0)));
+        scores.insert("SF2".to_owned(), Some((2, 0)));
+        scores.insert("THIRD".to_owned(), Some((1, 0)));
+
+        let results = bracket
+            .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
+            .unwrap();
+
+        assert_eq!(
+            results
+                .get(&BracketMatchId::new("THIRD"))
+                .unwrap()
+                .winner()
+                .id(),
+            "B"
+        );
+    }
+
+    #[test]
+    fn resolve_leg_results_uses_dependency_order() {
+        let bracket = Bracket::new()
+            .with_match(BracketMatch::new(
+                "FINAL",
+                Participant::winner("SF1"),
+                Participant::winner("SF2"),
+            ))
+            .with_match(
+                BracketMatch::new(
+                    "SF1",
+                    Participant::team(team("A")),
+                    Participant::team(team("B")),
+                )
+                .with_two_legs(),
+            )
+            .with_match(
+                BracketMatch::new(
+                    "SF2",
+                    Participant::team(team("C")),
+                    Participant::team(team("D")),
+                )
+                .with_two_legs(),
+            );
+
+        let mut legs = HashMap::new();
+        legs.insert("SF1:1".to_owned(), LegResult::new((2, 0)));
+        legs.insert("SF1:2".to_owned(), LegResult::new((0, 1)));
+        legs.insert("SF2:1".to_owned(), LegResult::new((2, 0)));
+        legs.insert("SF2:2".to_owned(), LegResult::new((0, 1)));
+        legs.insert("FINAL".to_owned(), LegResult::new((1, 0)));
+
+        let results = bracket
+            .resolve_leg_results(&SlotAssignments::new(), &legs)
+            .unwrap();
+
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results
+                .get(&BracketMatchId::new("FINAL"))
+                .unwrap()
+                .winner()
+                .id(),
+            "A"
+        );
+    }
+
+    #[test]
+    fn resolve_results_rejects_two_legged_ties() {
+        let bracket = Bracket::new().with_match(
+            BracketMatch::new(
+                "TIE",
+                Participant::team(team("A")),
+                Participant::team(team("B")),
+            )
+            .with_two_legs(),
+        );
+
+        let mut scores = HashMap::new();
+        scores.insert("TIE".to_owned(), Some((1, 0)));
+
+        let error = bracket
+            .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::TwoLeggedTieInSingleMatchResults(BracketMatchId::new("TIE"))
+        );
+    }
+
+    #[test]
+    fn resolve_leg_results_reports_first_leg_penalties() {
+        let bracket = Bracket::new().with_match(
+            BracketMatch::new(
+                "TIE",
+                Participant::team(team("A")),
+                Participant::team(team("B")),
+            )
+            .with_two_legs(),
+        );
+
+        let mut legs = HashMap::new();
+        legs.insert(
+            "TIE:1".to_owned(),
+            LegResult::new((1, 1)).with_penalties((4, 3)),
+        );
+        legs.insert("TIE:2".to_owned(), LegResult::new((0, 0)));
+
+        let error = bracket
+            .resolve_leg_results(&SlotAssignments::new(), &legs)
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::AmbiguousPenalties(BracketMatchId::new("TIE"))
+        );
+    }
+
+    #[test]
+    fn record_legs_rejects_a_wrong_leg_host() {
+        let fixture = two_legged_fixture(LegFormat::two_legged());
+        let mut results = BracketResults::new();
+
+        let error = results
+            .record_legs(
+                "TIE",
+                &fixture,
+                // The default format hosts the first leg at the tie's home team.
+                Match::played(None, team("B"), team("A"), 1, 0),
+                Match::played(None, team("B"), team("A"), 0, 1),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::LegHostMismatch {
+                match_id: BracketMatchId::new("TIE"),
+                leg: LegIndex::First,
+                expected_home: "A".to_owned(),
+                found_home: "B".to_owned(),
+            }
+        );
+        assert!(results.is_empty(), "validation must happen before writing");
+    }
+
+    #[test]
+    fn tie_progress_rejects_a_wrong_leg_host() {
+        let fixture = two_legged_fixture(LegFormat::two_legged());
+        let mut progress = TieProgress::new(&fixture).unwrap();
+
+        let error = progress
+            .record_first(Match::played(None, team("B"), team("A"), 1, 0))
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::LegHostMismatch {
+                match_id: BracketMatchId::new("TIE"),
+                leg: LegIndex::First,
+                expected_home: "A".to_owned(),
+                found_home: "B".to_owned(),
+            }
+        );
         assert_eq!(progress.status(), TieStatus::NotStarted);
     }
 

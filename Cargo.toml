@@ -11,5 +11,6 @@ repository = "https://github.com/jjvn84/football-model"
 keywords = ["football", "soccer", "tournament", "ranking", "table"]
 categories = ["algorithms", "data-structures"]
 rust-version = "1.88"
+exclude = [".gitignore", "flake.nix", "flake.lock"]
 
 [dependencies]
