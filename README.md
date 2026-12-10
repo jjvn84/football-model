@@ -1,5 +1,10 @@
 # football-model
 
+[![Crates.io](https://img.shields.io/crates/v/football-model.svg)](https://crates.io/crates/football-model)
+[![Docs.rs](https://docs.rs/football-model/badge.svg)](https://docs.rs/football-model)
+[![CI](https://github.com/jjvn84/football-model/actions/workflows/ci.yml/badge.svg)](https://github.com/jjvn84/football-model/actions/workflows/ci.yml)
+[![License](https://img.shields.io/crates/l/football-model.svg)](#license)
+
 A Rust library for modelling football (soccer) tournaments: teams, matches,
 groups/leagues, tables, and configurable ranking criteria.
 
@@ -7,6 +12,23 @@ The project started from the ideas and sample data of
 [kriegaex/Soccer-Table](https://github.com/kriegaex/Soccer-Table), a small Java
 ranking calculator. This crate is an independent Rust implementation that turns
 those concepts into reusable building blocks.
+
+## Installation
+
+Add the crate to your `Cargo.toml`:
+
+```toml
+[dependencies]
+football-model = "0.1"
+```
+
+Or let Cargo add it for you:
+
+```sh
+cargo add football-model
+```
+
+The crate requires Rust 1.88 or newer.
 
 ## What is included
 

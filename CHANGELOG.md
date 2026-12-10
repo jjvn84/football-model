@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Excluded the GitHub Actions workflow from the published crate package.
+
+### Documentation
+
+- Added crates.io, docs.rs, CI and license badges.
+- Added an installation section and documented the minimum Rust version.
+
 ## [0.1.0]
 
 ### Added
