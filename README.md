@@ -19,7 +19,7 @@ Add the crate to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-football-model = "0.1"
+football-model = "0.2"
 ```
 
 Or let Cargo add it for you:
@@ -53,9 +53,9 @@ The crate requires Rust 1.88 or newer.
   - pure away goals (competitions that still use them).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
-- **Qualification slots** with conservative assured/possible calculations,
-  best third-placed teams, and bounded exact scenario searches for both
-  qualification and best-third places.
+- **Qualification slots** with sound exact-points and tie-break-aware
+  assurance models, best third-placed teams, and bounded exact scenario
+  searches for both qualification and best-third places.
 - **Knockout brackets** that resolve qualification slots and previous-round
   results into concrete fixtures, one or two legs per tie.
 
@@ -218,17 +218,74 @@ let qualification = league.qualify(&rules);
 assert!(qualification[0].is_guaranteed("CL"));
 ```
 
-`TeamQualification` reports conservative best/worst positions, guaranteed
-slots and still-possible slots. The calculation is points-only: it assumes a
-team loses every remaining match and every rival wins every remaining match,
-so it never claims a team is assured when it is not. For tournaments with best
-third-placed teams, `BestThirdRules` provides the corresponding group-spanning
-status. `status_with_ranking` refines that status without enumerating
-scenarios: it computes the maximum points a group's third-placed team can
-reach by trying only win/draw/loss outcomes for that group's remaining matches,
-and compares rows using bounds on each ranking criterion (within a goal cap).
-It can prove more guarantees and eliminations earlier than the points-only
-calculation, while still returning `Possible` when the result is undecided.
+`TeamQualification` reports best/worst positions, guaranteed slots and
+still-possible slots. `qualify` uses the default `QualificationModel::ExactPoints`
+model: points-only, but it accounts for rivals playing each other, which is
+never less precise than the classic per-team conservative formula. Guarantees
+are always sound. `bounds` returns the positions and `bounds_kind` reports how
+they were obtained (`ExactPoints`, `Certified`, a `Conservative` fallback, or
+`Scenarios` for the exact search).
+
+### Choosing a qualification model
+
+```rust
+use football_model::{QualificationModel, QualificationRules};
+
+let rules = QualificationRules::new()
+    .slot("CL", "Champions League", 1..=4)
+    .slot("EL", "Europa League", 5..=6);
+
+// Default: exact points-only bounds.
+let exact_points = rules.qualify_table_with(league.table(), QualificationModel::ExactPoints);
+
+// Optional: add tie-break bounds within a per-team goal cap.
+let certified = rules.qualify_table_with(
+    league.table(),
+    QualificationModel::Certified { goal_cap: 8 },
+);
+```
+
+`ExactPoints` solves the remaining fixtures jointly, so two rivals cannot both
+take three points from the same match. On path/cycle fixture graphs the
+endpoints are exact; irregular components fall back to the conservative count.
+It needs no goal cap and never fails. `Certified` starts from those bounds and
+uses per-criterion bounds to discard rivals that cannot outrank the target on
+goal difference, goals scored, wins or the other non-head-to-head criteria. The
+result is always sound, but it assumes no team scores more than `goal_cap` goals
+in a remaining match. Rankings with a head-to-head child are not refined,
+because a direct comparison depends on the tied teams' mutual matches.
+
+For tournaments with best third-placed teams, `BestThirdRules` provides the
+corresponding group-spanning status:
+
+```rust
+use football_model::{BestThirdModel, BestThirdRules};
+
+let rules = BestThirdRules::new(8);
+
+// Default: bounded comparison with the default ranking and goal cap.
+let status = rules.status(&tables, "A3");
+
+// Or choose a model explicitly.
+let bounded = rules.status_with(
+    &tables,
+    "A3",
+    BestThirdModel::Bounded { ranking: &ranking, goal_cap: 8 },
+);
+let fallback = rules.status_with(
+    &tables,
+    "A3",
+    BestThirdModel::Fallback { ranking: &ranking, options },
+);
+```
+
+`Bounded` computes the maximum points each other group's third-placed team can
+reach from win/draw/loss outcomes, then uses criterion bounds to discard rivals
+that are provably behind. `Fallback` runs that bounded step first and only runs
+the exact search when the result is still undecided; if the exact limits are
+exceeded, it returns the bounded answer. Both are sound and infallible. Use
+`status_exact` when you want the exact search to report its limits as an
+`ExactError` instead of falling back.
 
 ### Exact scenarios
 
@@ -269,9 +326,15 @@ let status = rules
 By default, third-placed teams are ranked by points, goal difference and goals
 scored. Use `status_in_groups_exact_with_ranking` to supply another `Ranking`.
 Ties that the ranking cannot break are ordered by team ID, so competitions
-that use a playoff for unresolved ties must model it explicitly. The same
-`ExactOptions` limits and goal cap apply across all groups; tables with fewer
-than three teams cannot contribute a third-placed team and are ignored.
+that use a playoff for unresolved ties must model it explicitly.
+
+Groups are independent, so the exact search enumerates each group separately
+and combines the counts instead of enumerating the Cartesian product of every
+group's remaining matches. A 12-group table with six matches left per group
+therefore costs twelve searches of `25^6` scenarios rather than one search of
+`25^72`. The `max_remaining_matches` and `max_scenarios` limits apply to the
+total work across groups; tables with fewer than three teams cannot contribute
+a third-placed team and are ignored.
 
 ## Knockout brackets
 

@@ -408,8 +408,10 @@ impl Table {
         self.to_string()
     }
 
-    /// Refreshes the table and returns the conservative qualification status
-    /// of every team.
+    /// Refreshes the table and returns qualification status using the default
+    /// [`crate::QualificationModel::ExactPoints`] model.
+    ///
+    /// See [`QualificationRules::qualify_table`] for the model.
     pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
         self.refresh();
         rules.qualify_table(self)

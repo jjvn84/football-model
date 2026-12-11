@@ -184,6 +184,20 @@ impl Ranking {
         self.successor.as_deref()
     }
 
+    /// Whether this ranking uses a direct-comparison (head-to-head) child
+    /// anywhere in its tree.
+    ///
+    /// A head-to-head result depends on which teams are tied and on the
+    /// mutual matches between them. It cannot be summarised by independent
+    /// per-team bounds, so callers that use bounds should treat this ranking
+    /// conservatively unless the relevant mutual matches are already fixed.
+    pub fn uses_direct_comparison(&self) -> bool {
+        self.child.is_some()
+            || self
+                .successor()
+                .is_some_and(Ranking::uses_direct_comparison)
+    }
+
     /// Adds/ replaces the child ranking.
     pub fn with_child(mut self, child: Ranking) -> Self {
         self.child = Some(Box::new(child));

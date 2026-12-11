@@ -10,11 +10,13 @@
 //! * [`Table`] / [`TableRow`] — calculated standings.
 //! * [`Ranking`] — configurable ranking criteria with successor and child
 //!   (direct-comparison) relations.
-//! * [`QualificationRules`] — maps table positions to qualification slots,
-//!   calculates conservative "assured spot" information, and offers bounded
-//!   exact scenario searches.
-//! * [`BestThirdRules`] — conservative and exact best-third calculations
-//!   across groups.
+//! * [`QualificationRules`] — maps table positions to qualification slots.
+//!   [`QualificationModel`] selects exact points-only assurance or
+//!   tie-break-aware certification; bounded exact scenario searches are
+//!   available separately.
+//! * [`BestThirdRules`] — best-third calculations across groups.
+//!   [`BestThirdModel`] selects a bounded comparison or a bounded-then-exact
+//!   fallback, with the exact search factored by independent group.
 //! * [`Bracket`] — knockout stage definitions and resolution from
 //!   qualification slots and recorded results, including optional two-legged
 //!   ties with away-goals tie-breaking.
@@ -99,6 +101,7 @@
 #![deny(missing_docs)]
 
 pub mod bracket;
+mod exact_points;
 pub mod fixture;
 pub mod group;
 pub mod qualification;
@@ -115,8 +118,9 @@ pub use bracket::{
 pub use fixture::{Match, MatchDate, MatchResult};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
 pub use qualification::{
-    BestThirdRules, BestThirdStatus, ExactError, ExactOptions, PositionBounds, QualificationRules,
-    QualificationSlot, QualificationStatus, SlotId, TeamQualification, ThirdPlaceStanding,
+    BestThirdModel, BestThirdRules, BestThirdStatus, BoundsKind, ExactError, ExactOptions,
+    PositionBounds, QualificationModel, QualificationRules, QualificationSlot, QualificationStatus,
+    SlotId, TeamQualification, ThirdPlaceStanding,
 };
 pub use ranking::{Criterion, Ranking, RankingParseError, RankingStrategy};
 pub use table::{Table, TableError, TableRow};

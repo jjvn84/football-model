@@ -1,6 +1,9 @@
+use std::cmp::Ordering;
+
 use football_model::{
-    BestThirdRules, BestThirdStatus, ExactError, ExactOptions, Group, Match, QualificationRules,
-    Ranking, Table, Team,
+    BestThirdModel, BestThirdRules, BestThirdStatus, BoundsKind, Criterion, ExactError,
+    ExactOptions, Group, Match, QualificationModel, QualificationRules, Ranking, SharedTeam, Table,
+    TableRow, Team,
 };
 
 fn four_team_group(id: &str, results: &[(usize, usize, u8, u8)]) -> Group {
@@ -55,7 +58,7 @@ fn league_with_remaining_matches() -> Group {
 }
 
 #[test]
-fn calculates_conservative_qualification_for_a_league() {
+fn calculates_qualification_for_a_league() {
     let mut league = league_with_remaining_matches();
     let rules = QualificationRules::new()
         .slot("CL", "Champions League", 1..=2)
@@ -106,12 +109,12 @@ fn exact_qualification_uses_remaining_matches() {
         .slot("CL", "Champions League", 1..=2)
         .slot("EL", "Europa League", 3..=3);
 
-    let conservative = group.qualify(&rules);
+    let exact_points = rules.qualify_table(group.table());
     let exact = group
         .qualify_exact(&rules, ExactOptions::default())
         .unwrap();
 
-    let conservative_t = conservative
+    let exact_points_t = exact_points
         .iter()
         .find(|team| team.team_id() == "T")
         .expect("team T");
@@ -120,10 +123,16 @@ fn exact_qualification_uses_remaining_matches() {
         .find(|team| team.team_id() == "T")
         .expect("team T");
 
-    assert_eq!(conservative_t.best_position(), 1);
-    assert_eq!(conservative_t.worst_position(), 3);
-    assert!(!conservative_t.is_guaranteed("CL"));
-    assert!(conservative_t.is_possible("EL"));
+    // R1 and R2 both win their remaining match in the per-team conservative
+    // formula. In reality only one of them can, so T cannot finish below
+    // second.
+    assert_eq!(exact_points_t.bounds_kind(), BoundsKind::ExactPoints);
+    assert_eq!(exact_t.bounds_kind(), BoundsKind::Scenarios);
+
+    assert_eq!(exact_points_t.best_position(), 1);
+    assert_eq!(exact_points_t.worst_position(), 2);
+    assert!(exact_points_t.is_guaranteed("CL"));
+    assert!(!exact_points_t.is_possible("EL"));
 
     assert_eq!(exact_t.best_position(), 1);
     assert_eq!(exact_t.worst_position(), 2);
@@ -323,7 +332,14 @@ fn fallback_best_third_status_uses_the_exact_search() {
         .status_exact_with_ranking(&tables, "A3", &ranking, ExactOptions::default())
         .unwrap();
     assert_eq!(
-        rules.status_with_fallback(&tables, "A3", &ranking, ExactOptions::default()),
+        rules.status_with(
+            &tables,
+            "A3",
+            BestThirdModel::Fallback {
+                ranking: &ranking,
+                options: ExactOptions::default(),
+            },
+        ),
         expected
     );
     assert_eq!(expected, Some(BestThirdStatus::Guaranteed));
@@ -366,13 +382,27 @@ fn bounded_best_third_status_uses_the_supplied_ranking() {
     let by_points = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
 
     assert_eq!(
-        rules.status_with_ranking(&tables, "A3", &by_points, 4),
+        rules.status_with(
+            &tables,
+            "A3",
+            BestThirdModel::Bounded {
+                ranking: &by_points,
+                goal_cap: 4,
+            },
+        ),
         Some(BestThirdStatus::Eliminated)
     );
 
     let by_goals_for = Ranking::from_strategy("Points,GoalsFor").unwrap();
     assert_eq!(
-        rules.status_with_ranking(&tables, "A3", &by_goals_for, 4),
+        rules.status_with(
+            &tables,
+            "A3",
+            BestThirdModel::Bounded {
+                ranking: &by_goals_for,
+                goal_cap: 4,
+            },
+        ),
         Some(BestThirdStatus::Guaranteed)
     );
 }
@@ -396,4 +426,397 @@ fn exact_best_third_rejects_searches_over_the_limit() {
             limit: 0,
         }
     );
+}
+
+#[test]
+fn exact_points_bounds_account_for_rivals_playing_each_other() {
+    let mut table = Table::new(Ranking::goals_difference());
+    let a: SharedTeam = Team::new("A", "Team A").into();
+    let b: SharedTeam = Team::new("B", "Team B").into();
+    let c: SharedTeam = Team::new("C", "Team C").into();
+    table.add_team(a.clone());
+    table.add_team(b.clone());
+    table.add_team(c.clone());
+
+    for fixture in [
+        Match::played(None, a.clone(), b.clone(), 1, 0),
+        Match::played(None, a.clone(), c.clone(), 1, 0),
+        Match::played(None, a.clone(), b.clone(), 1, 1),
+        Match::played(None, a.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, c.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, c.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 1),
+    ] {
+        table.add_match(fixture).unwrap();
+    }
+    table
+        .add_match(Match::unplayed(None, b.clone(), c.clone()))
+        .unwrap();
+    table.refresh();
+
+    assert_eq!(table.row_by_id("A").unwrap().points(), 10);
+    assert_eq!(table.row_by_id("B").unwrap().points(), 8);
+    assert_eq!(table.row_by_id("C").unwrap().points(), 7);
+
+    let rules = QualificationRules::new()
+        .slot("TOP", "Top", 1..=2)
+        .slot("OUT", "Out", 3..=3);
+    let exact = rules.qualify_table_with(&table, QualificationModel::ExactPoints);
+    let exact_a = exact.iter().find(|team| team.team_id() == "A").unwrap();
+
+    // A per-team formula lets B and C both win their remaining match. In
+    // reality only one of them can, so A cannot finish below second.
+    assert_eq!((exact_a.best_position(), exact_a.worst_position()), (1, 2));
+    assert_eq!(exact_a.bounds_kind(), BoundsKind::ExactPoints);
+}
+
+#[test]
+fn certified_bounds_use_goal_difference_to_break_a_points_tie() {
+    let mut table = Table::new(Ranking::from_strategy("Points,GoalsDifference").unwrap());
+    let a: SharedTeam = Team::new("A", "Team A").into();
+    let b: SharedTeam = Team::new("B", "Team B").into();
+    let c: SharedTeam = Team::new("C", "Team C").into();
+    table.add_team(a.clone());
+    table.add_team(b.clone());
+    table.add_team(c.clone());
+    let d: SharedTeam = Team::new("D", "Team D").into();
+    table.add_team(d.clone());
+
+    for fixture in [
+        Match::played(None, a.clone(), b.clone(), 1, 1),
+        Match::played(None, a.clone(), c.clone(), 2, 0),
+        Match::played(None, a.clone(), d.clone(), 2, 0),
+        Match::played(None, a.clone(), c.clone(), 2, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, b.clone(), d.clone(), 1, 0),
+        Match::played(None, b.clone(), d.clone(), 1, 0),
+        Match::played(None, c.clone(), d.clone(), 0, 0),
+    ] {
+        table.add_match(fixture).unwrap();
+    }
+    table.refresh();
+
+    assert_eq!(table.row_by_id("A").unwrap().points(), 10);
+    assert_eq!(table.row_by_id("B").unwrap().points(), 10);
+    assert!(
+        table.row_by_id("A").unwrap().goals_difference()
+            > table.row_by_id("B").unwrap().goals_difference()
+    );
+
+    let rules = QualificationRules::new()
+        .slot("TOP", "Top", 1..=1)
+        .slot("OUT", "Out", 2..=4);
+    let exact_points = rules.qualify_table_with(&table, QualificationModel::ExactPoints);
+    let certified = rules.qualify_table_with(&table, QualificationModel::Certified { goal_cap: 4 });
+    let exact_a = exact_points
+        .iter()
+        .find(|team| team.team_id() == "A")
+        .unwrap();
+    let certified_a = certified.iter().find(|team| team.team_id() == "A").unwrap();
+
+    assert_eq!((exact_a.best_position(), exact_a.worst_position()), (1, 2));
+    assert_eq!(
+        (certified_a.best_position(), certified_a.worst_position()),
+        (1, 1)
+    );
+    assert_eq!(certified_a.bounds_kind(), BoundsKind::Certified);
+    assert!(certified_a.is_guaranteed("TOP"));
+}
+
+#[test]
+fn exact_points_can_guarantee_a_slot() {
+    let mut table = Table::new(Ranking::goals_difference());
+    let a: SharedTeam = Team::new("A", "Team A").into();
+    let b: SharedTeam = Team::new("B", "Team B").into();
+    let c: SharedTeam = Team::new("C", "Team C").into();
+    table.add_team(a.clone());
+    table.add_team(b.clone());
+    table.add_team(c.clone());
+
+    for fixture in [
+        Match::played(None, a.clone(), b.clone(), 1, 0),
+        Match::played(None, a.clone(), c.clone(), 1, 0),
+        Match::played(None, a.clone(), b.clone(), 1, 1),
+        Match::played(None, a.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, c.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, c.clone(), b.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 1),
+    ] {
+        table.add_match(fixture).unwrap();
+    }
+    table
+        .add_match(Match::unplayed(None, b.clone(), c.clone()))
+        .unwrap();
+    table.refresh();
+
+    let rules = QualificationRules::new()
+        .slot("R16", "Round of 16", 1..=2)
+        .slot("OUT", "Eliminated", 3..=3);
+
+    let exact = rules.qualify_table_with(&table, QualificationModel::ExactPoints);
+    let exact_a = exact.iter().find(|team| team.team_id() == "A").unwrap();
+
+    assert!(exact_a.is_guaranteed("R16"));
+    assert_eq!(exact_a.worst_position(), 2);
+}
+
+#[test]
+fn exact_best_third_factors_independent_groups() {
+    let groups: Vec<Group> = (0..12)
+        .map(|index| {
+            let mut group = Group::new(
+                format!("G{index}"),
+                format!("Group {index}"),
+                Ranking::goals_difference(),
+            );
+            let teams: Vec<_> = (0..4)
+                .map(|team| {
+                    group.add_team(Team::new(
+                        format!("G{index}T{team}"),
+                        format!("G{index} T{team}"),
+                    ))
+                })
+                .collect();
+
+            for home in 0..4 {
+                for guest in (home + 1)..4 {
+                    group
+                        .add_match(Match::unplayed(
+                            None,
+                            teams[home].clone(),
+                            teams[guest].clone(),
+                        ))
+                        .unwrap();
+                }
+            }
+            group
+        })
+        .collect();
+
+    let references: Vec<&Group> = groups.iter().collect();
+    let rules = BestThirdRules::new(2);
+    let options = ExactOptions::default()
+        .with_max_remaining_matches(72)
+        .with_max_goals_per_team(1);
+
+    // The old joint search would try 4^72 scorelines and overflow. Factoring
+    // by group turns this into 12 independent searches of 4^6 each.
+    let status = rules
+        .status_in_groups_exact(&references, "G0T3", options)
+        .unwrap();
+    assert!(status.is_some());
+}
+
+/// The same shape as [`group_with_remaining_third_match`] but with a
+/// configurable ID, so several groups can coexist in one best-third search.
+fn group_with_remaining_third_match_named(id: &str) -> Group {
+    let mut group = Group::new(id, format!("Group {id}"), Ranking::goals_difference());
+    let first = group.add_team(Team::new(format!("{id}1"), format!("{id} 1")));
+    let second = group.add_team(Team::new(format!("{id}2"), format!("{id} 2")));
+    let third = group.add_team(Team::new(format!("{id}3"), format!("{id} 3")));
+    let fourth = group.add_team(Team::new(format!("{id}4"), format!("{id} 4")));
+
+    for opponent in [&second, &third, &fourth] {
+        group
+            .add_match(Match::played(None, first.clone(), opponent.clone(), 1, 0))
+            .unwrap();
+    }
+
+    for opponent in [&third, &fourth] {
+        group
+            .add_match(Match::played(None, second.clone(), opponent.clone(), 20, 0))
+            .unwrap();
+    }
+
+    group
+        .add_match(Match::played(None, third.clone(), fourth.clone(), 20, 0))
+        .unwrap();
+    group
+        .add_match(Match::unplayed(None, third, fourth))
+        .unwrap();
+
+    group
+}
+
+/// Jointly enumerates every remaining scoreline, mirroring the original
+/// best-third search. Factoring by group must produce the same status.
+fn brute_best_third_status(
+    groups: &[&Group],
+    team_id: &str,
+    qualify: usize,
+    ranking: &Ranking,
+    max_goals_per_team: u8,
+) -> BestThirdStatus {
+    let remaining: Vec<Vec<(String, String)>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .table()
+                .matches()
+                .iter()
+                .filter(|fixture| fixture.score().is_none())
+                .map(|fixture| {
+                    (
+                        fixture.home_team().id().to_owned(),
+                        fixture.guest_team().id().to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+
+    let goals_per_team = usize::from(max_goals_per_team) + 1;
+    let per_match = goals_per_team * goals_per_team;
+    let total: usize = remaining.iter().map(Vec::len).sum();
+    let scenarios = per_match.pow(u32::try_from(total).unwrap());
+
+    let target_group = groups
+        .iter()
+        .position(|group| group.table().row_by_id(team_id).is_some())
+        .expect("the target team is in one of the groups");
+
+    let mut always_top_two = true;
+    let mut always_qualifying_third = true;
+    let mut ever_qualifying_third = false;
+
+    for scenario in 0..scenarios {
+        let mut value = scenario;
+        let mut simulations: Vec<Group> = groups.iter().map(|group| Group::clone(group)).collect();
+
+        for (group_index, fixtures) in remaining.iter().enumerate() {
+            for (home, guest) in fixtures {
+                let scoreline = value % per_match;
+                value /= per_match;
+                let home_goals = (scoreline / goals_per_team) as u8;
+                let guest_goals = (scoreline % goals_per_team) as u8;
+                simulations[group_index]
+                    .set_result(home, guest, Some((home_goals, guest_goals)))
+                    .unwrap();
+            }
+        }
+
+        let position = simulations[target_group]
+            .table()
+            .row_by_id(team_id)
+            .unwrap()
+            .position();
+
+        let third_rows: Vec<TableRow> = simulations
+            .iter()
+            .filter_map(|group| group.table().rows().get(2).cloned())
+            .collect();
+
+        let qualifying_third = if position == 3 && qualify > 0 {
+            let target = third_rows
+                .iter()
+                .find(|row| row.team().id() == team_id)
+                .unwrap();
+            let mut ordinal = 1;
+
+            for other in &third_rows {
+                if other.team().id() == team_id {
+                    continue;
+                }
+
+                let ordering = ranking
+                    .compare_rows(&third_rows, &[], other, target)
+                    .then_with(|| other.team().id().cmp(target.team().id()));
+
+                if ordering == Ordering::Less {
+                    ordinal += 1;
+                }
+            }
+
+            ordinal <= qualify
+        } else {
+            false
+        };
+
+        if position > 2 {
+            always_top_two = false;
+        }
+        if qualifying_third {
+            ever_qualifying_third = true;
+        } else {
+            always_qualifying_third = false;
+        }
+    }
+
+    if always_top_two {
+        BestThirdStatus::NotApplicable
+    } else if always_qualifying_third {
+        BestThirdStatus::Guaranteed
+    } else if ever_qualifying_third {
+        BestThirdStatus::Possible
+    } else {
+        BestThirdStatus::Eliminated
+    }
+}
+
+#[test]
+fn factored_best_third_search_matches_joint_enumeration() {
+    let groups: Vec<Group> = ["A", "B", "C"]
+        .into_iter()
+        .map(group_with_remaining_third_match_named)
+        .collect();
+    let references: Vec<&Group> = groups.iter().collect();
+    let ranking = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
+    let options = ExactOptions::default()
+        .with_max_remaining_matches(3)
+        .with_max_goals_per_team(1)
+        .with_max_scenarios(1_000);
+
+    for qualify in 1..=2 {
+        let rules = BestThirdRules::new(qualify);
+
+        for target in ["A3", "B3", "C3"] {
+            let expected = brute_best_third_status(&references, target, qualify, &ranking, 1);
+            let actual = rules
+                .status_in_groups_exact_with_ranking(&references, target, &ranking, options)
+                .unwrap();
+
+            assert_eq!(
+                actual,
+                Some(expected),
+                "target {target} with {qualify} qualifying third place(s)"
+            );
+        }
+    }
+}
+
+#[test]
+fn direct_comparison_rankings_are_detected() {
+    let head_to_head = Ranking::new(Criterion::Points)
+        .with_child(Ranking::from_strategy("GoalsDifference").unwrap());
+    assert!(head_to_head.uses_direct_comparison());
+    assert!(
+        !Ranking::from_strategy("Points,GoalsDifference")
+            .unwrap()
+            .uses_direct_comparison()
+    );
+
+    let mut table = Table::new(head_to_head.clone());
+    let a: SharedTeam = Team::new("A", "Team A").into();
+    let b: SharedTeam = Team::new("B", "Team B").into();
+    table.add_team(a.clone());
+    table.add_team(b.clone());
+    table.add_match(Match::played(None, a, b, 1, 0)).unwrap();
+    table.refresh();
+
+    let rules = QualificationRules::new()
+        .slot("TOP", "Top", 1..=2)
+        .slot("OUT", "Out", 3..=3);
+    let exact = rules.qualify_table_with(&table, QualificationModel::ExactPoints);
+    let certified = rules.qualify_table_with(&table, QualificationModel::Certified { goal_cap: 4 });
+    let exact_a = exact.iter().find(|team| team.team_id() == "A").unwrap();
+    let certified_a = certified.iter().find(|team| team.team_id() == "A").unwrap();
+
+    // Head-to-head cannot be summarised by independent per-team bounds, so the
+    // certificate falls back to the exact points-only result.
+    assert_eq!(certified_a.bounds(), exact_a.bounds());
+    assert_eq!(certified_a.bounds_kind(), exact_a.bounds_kind());
 }
