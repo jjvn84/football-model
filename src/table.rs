@@ -295,7 +295,10 @@ impl Table {
 
     /// Recalculates all statistics and ranks from `matches`.
     ///
-    /// Matches that involve a team which is not in the table are ignored.
+    /// A match contributes to every row whose team is one of its participants.
+    /// Matches where neither team is in the table have no effect. This lets a
+    /// table represent a subset of a larger competition, such as a best-third
+    /// table containing only the third-placed teams.
     pub fn refresh(&mut self, matches: &[Match]) {
         for row in &mut self.rows {
             row.refresh(matches);
@@ -511,6 +514,41 @@ mod tests {
 
         assert_eq!(row_a.rank(), 1);
         assert_eq!(row_b.rank(), 2);
+    }
+
+    #[test]
+    fn counts_matches_against_teams_outside_the_table() {
+        let a = team("A");
+        let outsider = team("OUT");
+
+        let mut table = Table::new(Ranking::goals_difference());
+        table.add_team(a.clone());
+        let matches = [Match::played(None, a, outsider, 2, 1)];
+        table.refresh(&matches);
+
+        let row = table.row_by_id("A").unwrap();
+        assert_eq!(row.played(), 1);
+        assert_eq!(row.won(), 1);
+        assert_eq!(row.goals_for(), 2);
+        assert_eq!(row.goals_against(), 1);
+        assert_eq!(row.points(), 3);
+    }
+
+    #[test]
+    fn ignores_matches_where_neither_team_is_in_the_table() {
+        let a = team("A");
+        let outsider_one = team("X");
+        let outsider_two = team("Y");
+
+        let mut table = Table::new(Ranking::goals_difference());
+        table.add_team(a);
+        let matches = [Match::played(None, outsider_one, outsider_two, 5, 0)];
+        table.refresh(&matches);
+
+        let row = table.row_by_id("A").unwrap();
+        assert_eq!(row.played(), 0);
+        assert_eq!(row.won(), 0);
+        assert_eq!(row.points(), 0);
     }
 
     #[test]
