@@ -206,13 +206,14 @@ impl TableRow {
 
 /// A table of teams ranked by a [`Ranking`].
 ///
-/// Add teams and matches, then call [`refresh`](Table::refresh) (or
-/// [`render`](Table::render), which refreshes automatically) to calculate the
-/// statistics and ranks.
+/// A table is a calculation over a roster of teams and a slice of matches; it
+/// does not own the matches. Call [`refresh`](Table::refresh) (or
+/// [`render`](Table::render), which refreshes automatically) with the matches
+/// to calculate the statistics and ranks. [`Group`](crate::Group) owns the
+/// matches and keeps its table refreshed for you.
 #[derive(Debug, Clone)]
 pub struct Table {
     rows: Vec<TableRow>,
-    matches: Vec<Match>,
     ranking: Ranking,
 }
 
@@ -221,29 +222,28 @@ impl Table {
     pub fn new(ranking: Ranking) -> Self {
         Self {
             rows: Vec::new(),
-            matches: Vec::new(),
             ranking,
         }
     }
 
     /// Creates a table from teams and matches and immediately calculates it.
+    ///
+    /// The matches are only used for the initial calculation; the table does
+    /// not store them. Pass the same slice to later [`refresh`](Table::refresh)
+    /// calls.
     pub fn from_parts(
         teams: impl IntoIterator<Item = SharedTeam>,
-        matches: impl IntoIterator<Item = Match>,
+        matches: &[Match],
         ranking: Ranking,
-    ) -> Result<Self, TableError> {
+    ) -> Self {
         let mut table = Self::new(ranking);
 
         for team in teams {
             table.add_team(team);
         }
 
-        for fixture in matches {
-            table.add_match(fixture)?;
-        }
-
-        table.refresh();
-        Ok(table)
+        table.refresh(matches);
+        table
     }
 
     /// The ranking strategy used by this table.
@@ -255,41 +255,6 @@ impl Table {
     pub fn add_team(&mut self, team: SharedTeam) {
         if self.rows.iter().all(|row| row.team.id() != team.id()) {
             self.rows.push(TableRow::new(team));
-        }
-    }
-
-    /// Adds a match. Both teams must already be present in the table.
-    pub fn add_match(&mut self, fixture: Match) -> Result<(), TableError> {
-        if !self.contains_team(fixture.home_team()) {
-            return Err(TableError::HomeTeamNotFound(
-                fixture.home_team().id().to_owned(),
-            ));
-        }
-        if !self.contains_team(fixture.away_team()) {
-            return Err(TableError::AwayTeamNotFound(
-                fixture.away_team().id().to_owned(),
-            ));
-        }
-
-        self.matches.push(fixture);
-        Ok(())
-    }
-
-    /// Overwrites the score of a match by index. Used by the exact scenario
-    /// search.
-    pub(crate) fn assign_match_score(&mut self, index: usize, home: u8, away: u8) {
-        if let Some(fixture) = self.matches.get_mut(index) {
-            fixture.set_score(home, away);
-        }
-    }
-
-    /// Sets or clears the score of the match at `index`, without refreshing.
-    pub(crate) fn set_match_score(&mut self, index: usize, score: Option<(u8, u8)>) {
-        if let Some(fixture) = self.matches.get_mut(index) {
-            match score {
-                Some((home, away)) => fixture.set_score(home, away),
-                None => fixture.clear_score(),
-            }
         }
     }
 
@@ -308,10 +273,11 @@ impl Table {
         self.rows.iter().find(|row| row.team.id() == team_id)
     }
 
-    /// Sets a team's manual tie-breaker value and re-sorts the table.
+    /// Sets a team's manual tie-breaker value.
     ///
     /// Higher values rank ahead. Use negative values for conduct deductions
-    /// (for example `-5`) or for an inverted ranking/seed.
+    /// (for example `-5`) or for an inverted ranking/seed. The table is not
+    /// re-sorted until the next [`refresh`](Table::refresh).
     pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
         let row = self
             .rows
@@ -319,7 +285,6 @@ impl Table {
             .find(|row| row.team.id() == team_id)
             .ok_or_else(|| TableError::TeamNotFound(team_id.to_owned()))?;
         row.tiebreak = value;
-        self.refresh();
         Ok(())
     }
 
@@ -328,20 +293,16 @@ impl Table {
         &self.rows
     }
 
-    /// The matches used to calculate the table.
-    pub fn matches(&self) -> &[Match] {
-        &self.matches
-    }
-
-    /// Recalculates all statistics and ranks.
-    pub fn refresh(&mut self) {
+    /// Recalculates all statistics and ranks from `matches`.
+    ///
+    /// Matches that involve a team which is not in the table are ignored.
+    pub fn refresh(&mut self, matches: &[Match]) {
         for row in &mut self.rows {
-            row.refresh(&self.matches);
+            row.refresh(matches);
         }
 
         let sorted_rows = {
             let rows = &self.rows;
-            let matches = &self.matches;
             let ranking = &self.ranking;
 
             let mut order: Vec<usize> = (0..rows.len()).collect();
@@ -360,7 +321,6 @@ impl Table {
 
         let ranks = {
             let rows = &self.rows;
-            let matches = &self.matches;
             let ranking = &self.ranking;
 
             let mut ranks = vec![0usize; rows.len()];
@@ -390,9 +350,9 @@ impl Table {
         }
     }
 
-    /// Refreshes the table and returns it as a printable string.
-    pub fn render(&mut self) -> String {
-        self.refresh();
+    /// Refreshes the table from `matches` and returns it as a printable string.
+    pub fn render(&mut self, matches: &[Match]) -> String {
+        self.refresh(matches);
         self.to_string()
     }
 
@@ -400,25 +360,34 @@ impl Table {
     /// [`crate::QualificationModel::ExactPoints`] model.
     ///
     /// See [`QualificationRules::qualify_table`] for the model.
-    pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
-        self.refresh();
-        rules.qualify_table(self)
+    pub fn qualify(
+        &mut self,
+        matches: &[Match],
+        rules: &QualificationRules,
+    ) -> Vec<TeamQualification> {
+        self.refresh(matches);
+        rules.qualify_table(self, matches)
     }
 
     /// Refreshes the table and returns exact qualification status by
     /// enumerating the remaining matches within the configured limits.
     pub fn qualify_exact(
         &mut self,
+        matches: &[Match],
         rules: &QualificationRules,
         options: ExactOptions,
     ) -> Result<Vec<TeamQualification>, ExactError> {
-        self.refresh();
-        rules.qualify_table_exact(self, options)
+        self.refresh(matches);
+        rules.qualify_table_exact(self, matches, options)
     }
 
     /// Refreshes the table and renders it with a qualification-zone column.
-    pub fn render_with_qualification(&mut self, rules: &QualificationRules) -> String {
-        rules.render_table(self)
+    pub fn render_with_qualification(
+        &mut self,
+        matches: &[Match],
+        rules: &QualificationRules,
+    ) -> String {
+        rules.render_table(self, matches)
     }
 }
 
@@ -520,10 +489,8 @@ mod tests {
         let mut table = Table::new(Ranking::goals_difference());
         table.add_team(a.clone());
         table.add_team(b.clone());
-        table
-            .add_match(Match::played(None, a.clone(), b.clone(), 2, 1))
-            .unwrap();
-        table.refresh();
+        let matches = [Match::played(None, a, b, 2, 1)];
+        table.refresh(&matches);
 
         let row_a = table.row_by_id("A").unwrap();
         let row_b = table.row_by_id("B").unwrap();
@@ -554,13 +521,11 @@ mod tests {
         let mut table = Table::new(Ranking::goals_difference());
         table.add_team(a.clone());
         table.add_team(b.clone());
-        table
-            .add_match(Match::played(None, a.clone(), b.clone(), 0, 1))
-            .unwrap();
-        table
-            .add_match(Match::played(None, b.clone(), a.clone(), 2, 1))
-            .unwrap();
-        table.refresh();
+        let matches = [
+            Match::played(None, a.clone(), b.clone(), 0, 1),
+            Match::played(None, b, a, 2, 1),
+        ];
+        table.refresh(&matches);
 
         assert_eq!(table.row_by_id("A").unwrap().wins_away(), 0);
         assert_eq!(table.row_by_id("B").unwrap().wins_away(), 1);
@@ -579,7 +544,7 @@ mod tests {
             table.add_team(team);
         }
 
-        for (home, away, home_score, away_score) in [
+        let matches: Vec<_> = [
             (a.clone(), c.clone(), 2, 0),
             (d.clone(), a.clone(), 0, 1),
             (a.clone(), d.clone(), 0, 1),
@@ -588,12 +553,13 @@ mod tests {
             (d.clone(), b.clone(), 0, 0),
             (b.clone(), d.clone(), 1, 1),
             (c.clone(), b.clone(), 1, 1),
-        ] {
-            table
-                .add_match(Match::played(None, home, away, home_score, away_score))
-                .unwrap();
-        }
-        table.refresh();
+        ]
+        .into_iter()
+        .map(|(home, away, home_score, away_score)| {
+            Match::played(None, home, away, home_score, away_score)
+        })
+        .collect();
+        table.refresh(&matches);
 
         let row_a = table.row_by_id("A").unwrap();
         let row_b = table.row_by_id("B").unwrap();
@@ -639,10 +605,7 @@ mod tests {
         for team in [a, b, c, d] {
             table.add_team(team);
         }
-        for fixture in matches {
-            table.add_match(fixture).unwrap();
-        }
-        table.refresh();
+        table.refresh(&matches);
 
         let row_a = table.row_by_id("A").unwrap();
         let row_b = table.row_by_id("B").unwrap();
@@ -667,35 +630,18 @@ mod tests {
             table.add_team(team);
         }
 
-        table
-            .add_match(Match::played(None, a.clone(), b.clone(), 1, 1))
-            .unwrap();
-        table
-            .add_match(Match::played(None, b, c.clone(), 1, 1))
-            .unwrap();
-        table.add_match(Match::played(None, c, a, 1, 1)).unwrap();
-        table.refresh();
+        let matches = [
+            Match::played(None, a.clone(), b.clone(), 1, 1),
+            Match::played(None, b, c.clone(), 1, 1),
+            Match::played(None, c, a, 1, 1),
+        ];
+        table.refresh(&matches);
 
         assert!(table.rows().iter().all(|row| row.rank() == 1));
 
         let mut positions: Vec<_> = table.rows().iter().map(|row| row.position()).collect();
         positions.sort_unstable();
         assert_eq!(positions, vec![1, 2, 3]);
-    }
-
-    #[test]
-    fn rejects_matches_with_unknown_teams() {
-        let a = team("A");
-        let b = team("B");
-
-        let mut table = Table::new(Ranking::goals_difference());
-        table.add_team(a.clone());
-
-        let error = table
-            .add_match(Match::played(None, a, b, 1, 0))
-            .unwrap_err();
-
-        assert_eq!(error, TableError::AwayTeamNotFound("B".to_owned()));
     }
 
     #[test]
@@ -706,18 +652,19 @@ mod tests {
             Table::new(Ranking::from_strategy("Points,Tiebreak").expect("valid strategy"));
         table.add_team(a.clone());
         table.add_team(b.clone());
-        table
-            .add_match(Match::played(None, a.clone(), b.clone(), 1, 1))
-            .unwrap();
+        let matches = [Match::played(None, a, b, 1, 1)];
+        table.refresh(&matches);
 
         table.set_tiebreak("A", -5).unwrap();
+        table.refresh(&matches);
         assert_eq!(table.rows()[0].team().id(), "B");
 
-        table.refresh();
+        table.refresh(&matches);
         assert_eq!(table.row_by_id("A").unwrap().tiebreak(), -5);
         assert_eq!(table.rows()[0].team().id(), "B");
 
         table.set_tiebreak("A", 2).unwrap();
+        table.refresh(&matches);
         assert_eq!(table.rows()[0].team().id(), "A");
     }
 }

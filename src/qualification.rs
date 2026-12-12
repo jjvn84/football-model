@@ -85,6 +85,7 @@ use std::error::Error;
 use std::fmt;
 use std::ops::RangeInclusive;
 
+use crate::fixture::Match;
 use crate::group::Group;
 use crate::ranking::{Criterion, Ranking};
 use crate::table::{Table, TableRow};
@@ -297,8 +298,8 @@ impl QualificationRules {
     /// tie-break-aware model, or
     /// [`qualify_table_exact`](Self::qualify_table_exact) to enumerate
     /// scenarios exactly.
-    pub fn qualify_table(&self, table: &Table) -> Vec<TeamQualification> {
-        self.qualify_table_with(table, QualificationModel::ExactPoints)
+    pub fn qualify_table(&self, table: &Table, matches: &[Match]) -> Vec<TeamQualification> {
+        self.qualify_table_with(table, matches, QualificationModel::ExactPoints)
     }
 
     /// Calculates qualification status using `model`.
@@ -312,12 +313,20 @@ impl QualificationRules {
     pub fn qualify_table_with(
         &self,
         table: &Table,
+        matches: &[Match],
         model: QualificationModel,
     ) -> Vec<TeamQualification> {
         let bounds: Vec<ExactPositionBounds> = match model {
-            QualificationModel::ExactPoints => PositionBounds::calculate_all_exact_points(table),
+            QualificationModel::ExactPoints => {
+                PositionBounds::calculate_all_exact_points(table, matches)
+            }
             QualificationModel::Certified { goal_cap } => {
-                PositionBounds::calculate_all_with_ranking(table, table.ranking(), goal_cap)
+                PositionBounds::calculate_all_with_ranking(
+                    table,
+                    matches,
+                    table.ranking(),
+                    goal_cap,
+                )
             }
         };
 
@@ -373,10 +382,10 @@ impl QualificationRules {
     pub fn qualify_table_exact(
         &self,
         table: &Table,
+        matches: &[Match],
         options: ExactOptions,
     ) -> Result<Vec<TeamQualification>, ExactError> {
-        let remaining_indices: Vec<usize> = table
-            .matches()
+        let remaining_indices: Vec<usize> = matches
             .iter()
             .enumerate()
             .filter(|(_, fixture)| fixture.score().is_none())
@@ -421,8 +430,10 @@ impl QualificationRules {
             .collect();
 
         let mut simulation = table.clone();
+        let mut simulated_matches = matches.to_vec();
         enumerate_scenarios(
             &mut simulation,
+            &mut simulated_matches,
             &remaining_indices,
             scenarios,
             options.max_goals_per_team(),
@@ -471,10 +482,10 @@ impl QualificationRules {
 
     /// Refreshes the table and renders it with a `Zone` column containing the
     /// first slot ID for each position.
-    pub fn render_table(&self, table: &mut Table) -> String {
+    pub fn render_table(&self, table: &mut Table, matches: &[Match]) -> String {
         use std::fmt::Write;
 
-        table.refresh();
+        table.refresh(matches);
 
         let team_width = table
             .rows()
@@ -554,11 +565,11 @@ impl PositionBounds {
     /// Calculates conservative bounds for `team_id` in `table`.
     ///
     /// Returns [`None`] if the team is not part of the table.
-    pub(crate) fn calculate(table: &Table, team_id: &str) -> Option<Self> {
+    pub(crate) fn calculate(table: &Table, matches: &[Match], team_id: &str) -> Option<Self> {
         let row = table.row_by_id(team_id)?;
 
         let min_points = row.points();
-        let max_points = min_points + 3 * remaining_matches(table, team_id);
+        let max_points = min_points + 3 * remaining_matches(matches, team_id);
 
         let mut best = 1usize;
         let mut worst = 1usize;
@@ -568,7 +579,7 @@ impl PositionBounds {
                 continue;
             }
 
-            let rival_max = rival.points() + 3 * remaining_matches(table, rival.team().id());
+            let rival_max = rival.points() + 3 * remaining_matches(matches, rival.team().id());
 
             if rival.points() > max_points {
                 best += 1;
@@ -621,13 +632,16 @@ impl PositionBounds {
     /// remaining-fixture graph is too irregular to solve exactly, the bounds
     /// fall back to the conservative calculation and report
     /// [`BoundsKind::Conservative`].
-    pub(crate) fn calculate_all_exact_points(table: &Table) -> Vec<ExactPositionBounds> {
-        Self::exact_points_for(table).unwrap_or_else(|| {
+    pub(crate) fn calculate_all_exact_points(
+        table: &Table,
+        matches: &[Match],
+    ) -> Vec<ExactPositionBounds> {
+        Self::exact_points_for(table, matches).unwrap_or_else(|| {
             table
                 .rows()
                 .iter()
                 .map(|row| {
-                    let bounds = Self::calculate(table, row.team().id())
+                    let bounds = Self::calculate(table, matches, row.team().id())
                         .expect("a table row's team is always present in the table");
                     ExactPositionBounds {
                         bounds,
@@ -638,7 +652,7 @@ impl PositionBounds {
         })
     }
 
-    fn exact_points_for(table: &Table) -> Option<Vec<ExactPositionBounds>> {
+    fn exact_points_for(table: &Table, matches: &[Match]) -> Option<Vec<ExactPositionBounds>> {
         let mut index_by_id = HashMap::with_capacity(table.rows().len());
         for (index, row) in table.rows().iter().enumerate() {
             index_by_id.insert(row.team().id(), index);
@@ -646,7 +660,7 @@ impl PositionBounds {
 
         let points: Vec<u32> = table.rows().iter().map(|row| row.points()).collect();
         let mut remaining = Vec::new();
-        for fixture in table.matches() {
+        for fixture in matches {
             if fixture.score().is_none() {
                 let home = *index_by_id.get(fixture.home_team().id())?;
                 let away = *index_by_id.get(fixture.away_team().id())?;
@@ -692,11 +706,12 @@ impl PositionBounds {
     /// The returned vector is in the same order as [`Table::rows`].
     pub(crate) fn calculate_all_with_ranking(
         table: &Table,
+        matches: &[Match],
         ranking: &Ranking,
         goal_cap: u8,
     ) -> Vec<ExactPositionBounds> {
-        let Some(exact_all) = Self::exact_points_for(table) else {
-            return Self::calculate_all_exact_points(table);
+        let Some(exact_all) = Self::exact_points_for(table, matches) else {
+            return Self::calculate_all_exact_points(table, matches);
         };
 
         if ranking_is_points_only(ranking) || ranking.uses_direct_comparison() {
@@ -717,7 +732,7 @@ impl PositionBounds {
                         continue;
                     }
 
-                    match compare_rows_bounded(target, table, rival, table, ranking, goal_cap) {
+                    match compare_rows_bounded(target, matches, rival, matches, ranking, goal_cap) {
                         Domination::TargetAhead => {}
                         Domination::RivalAhead => {
                             possible_above += 1;
@@ -1143,10 +1158,13 @@ impl BestThirdRules {
         groups: &[&Group],
         ranking: &Ranking,
     ) -> Vec<ThirdPlaceStanding> {
-        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let tables: Vec<(&Table, &[Match])> = groups
+            .iter()
+            .map(|group| (group.table(), group.matches()))
+            .collect();
         let mut standings = Vec::new();
 
-        for (group, table) in groups.iter().zip(&tables) {
+        for (group, (table, _matches)) in groups.iter().zip(&tables) {
             let Some(row) = table.rows().get(2) else {
                 continue;
             };
@@ -1183,7 +1201,7 @@ impl BestThirdRules {
     ///
     /// The result concerns the best-third route only. A team that is assured
     /// of a top-two finish is reported as [`BestThirdStatus::NotApplicable`].
-    pub fn status(&self, tables: &[&Table], team_id: &str) -> Option<BestThirdStatus> {
+    pub fn status(&self, tables: &[(&Table, &[Match])], team_id: &str) -> Option<BestThirdStatus> {
         self.status_with(
             tables,
             team_id,
@@ -1204,7 +1222,7 @@ impl BestThirdRules {
     /// [`status_exact`](Self::status_exact) for the fallible exact search.
     pub fn status_with(
         &self,
-        tables: &[&Table],
+        tables: &[(&Table, &[Match])],
         team_id: &str,
         model: BestThirdModel<'_>,
     ) -> Option<BestThirdStatus> {
@@ -1220,7 +1238,7 @@ impl BestThirdRules {
 
     fn status_fallback(
         &self,
-        tables: &[&Table],
+        tables: &[(&Table, &[Match])],
         team_id: &str,
         ranking: &Ranking,
         options: ExactOptions,
@@ -1244,18 +1262,18 @@ impl BestThirdRules {
 
     fn status_impl(
         &self,
-        tables: &[&Table],
+        tables: &[(&Table, &[Match])],
         team_id: &str,
         ranking: Option<&Ranking>,
         goal_cap: u8,
     ) -> Option<BestThirdStatus> {
         let own_index = tables
             .iter()
-            .position(|table| table.row_by_id(team_id).is_some())?;
+            .position(|(table, _)| table.row_by_id(team_id).is_some())?;
 
-        let own_table = tables[own_index];
+        let (own_table, own_matches) = tables[own_index];
         let row = own_table.row_by_id(team_id)?;
-        let bounds = PositionBounds::calculate(own_table, team_id)?;
+        let bounds = PositionBounds::calculate(own_table, own_matches, team_id)?;
 
         if bounds.best() > 3 {
             return Some(BestThirdStatus::Eliminated);
@@ -1264,19 +1282,20 @@ impl BestThirdRules {
             return Some(BestThirdStatus::NotApplicable);
         }
 
-        let team_best_points = row.points() + 3 * remaining_matches(own_table, team_id);
+        let team_best_points = row.points() + 3 * remaining_matches(own_matches, team_id);
         let team_worst_points = row.points();
 
         let mut definitely_ahead = 0usize;
         let mut possibly_ahead = 0usize;
 
-        for (index, table) in tables.iter().enumerate() {
+        for (index, (table, table_matches)) in tables.iter().enumerate() {
             if index == own_index {
                 continue;
             }
 
             let current_points = current_third_points(table);
-            let max_points = max_third_points_exact(table).or_else(|| max_third_points(table));
+            let max_points = max_third_points_exact(table, table_matches)
+                .or_else(|| max_third_points(table, table_matches));
 
             let mut definitely = current_points.is_some_and(|points| points > team_best_points);
             let mut maybe = definitely;
@@ -1287,14 +1306,19 @@ impl BestThirdRules {
                         .rows()
                         .iter()
                         .filter(|candidate| {
-                            PositionBounds::calculate(table, candidate.team().id())
+                            PositionBounds::calculate(table, table_matches, candidate.team().id())
                                 .is_some_and(|bounds| bounds.best() <= 3 && bounds.worst() >= 3)
                         })
                         .collect();
                     let mut all_ahead = !candidates.is_empty();
                     for rival in candidates {
                         match compare_rows_bounded(
-                            target_row, own_table, rival, table, ranking, goal_cap,
+                            target_row,
+                            own_matches,
+                            rival,
+                            table_matches,
+                            ranking,
+                            goal_cap,
                         ) {
                             Domination::TargetAhead => all_ahead = false,
                             Domination::RivalAhead => maybe = true,
@@ -1335,7 +1359,10 @@ impl BestThirdRules {
     /// [`status_in_groups_exact`](BestThirdRules::status_in_groups_exact) for a
     /// bounded exact search.
     pub fn status_in_groups(&self, groups: &[&Group], team_id: &str) -> Option<BestThirdStatus> {
-        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let tables: Vec<(&Table, &[Match])> = groups
+            .iter()
+            .map(|group| (group.table(), group.matches()))
+            .collect();
         self.status(&tables, team_id)
     }
 
@@ -1368,7 +1395,7 @@ impl BestThirdRules {
     /// explicitly.
     pub fn status_exact(
         &self,
-        tables: &[&Table],
+        tables: &[(&Table, &[Match])],
         team_id: &str,
         options: ExactOptions,
     ) -> Result<Option<BestThirdStatus>, ExactError> {
@@ -1384,26 +1411,26 @@ impl BestThirdRules {
     /// successors.
     pub fn status_exact_with_ranking(
         &self,
-        tables: &[&Table],
+        tables: &[(&Table, &[Match])],
         team_id: &str,
         ranking: &Ranking,
         options: ExactOptions,
     ) -> Result<Option<BestThirdStatus>, ExactError> {
         let Some(own_index) = tables
             .iter()
-            .position(|table| table.row_by_id(team_id).is_some())
+            .position(|(table, _)| table.row_by_id(team_id).is_some())
         else {
             return Ok(None);
         };
 
-        if tables[own_index].rows().len() < 3 {
+        if tables[own_index].0.rows().len() < 3 {
             return Ok(Some(BestThirdStatus::NotApplicable));
         }
 
         let relevant_indices: Vec<usize> = tables
             .iter()
             .enumerate()
-            .filter(|(_, table)| table.rows().len() >= 3)
+            .filter(|(_, (table, _))| table.rows().len() >= 3)
             .map(|(index, _)| index)
             .collect();
 
@@ -1411,7 +1438,7 @@ impl BestThirdRules {
             .iter()
             .map(|&table_index| {
                 tables[table_index]
-                    .matches()
+                    .1
                     .iter()
                     .enumerate()
                     .filter(|(_, fixture)| fixture.score().is_none())
@@ -1487,7 +1514,11 @@ impl BestThirdRules {
 
         let mut simulations: Vec<Table> = relevant_indices
             .iter()
-            .map(|&index| tables[index].clone())
+            .map(|&index| tables[index].0.clone())
+            .collect();
+        let mut simulated_matches: Vec<Vec<Match>> = relevant_indices
+            .iter()
+            .map(|&index| tables[index].1.to_vec())
             .collect();
 
         let mut always_top_two = true;
@@ -1497,6 +1528,7 @@ impl BestThirdRules {
 
         enumerate_group_scenarios(
             &mut simulations[own_relevant_index],
+            &mut simulated_matches[own_relevant_index],
             &remaining_by_group[own_relevant_index],
             scenarios_by_group[own_relevant_index],
             options.max_goals_per_team(),
@@ -1519,7 +1551,11 @@ impl BestThirdRules {
         );
 
         let mut other_third_rows = Vec::new();
-        for (relevant_index, table) in simulations.iter_mut().enumerate() {
+        for (relevant_index, (table, matches)) in simulations
+            .iter_mut()
+            .zip(simulated_matches.iter_mut())
+            .enumerate()
+        {
             if relevant_index == own_relevant_index {
                 continue;
             }
@@ -1528,6 +1564,7 @@ impl BestThirdRules {
             let mut seen = HashSet::new();
             enumerate_group_scenarios(
                 table,
+                matches,
                 &remaining_by_group[relevant_index],
                 scenarios_by_group[relevant_index],
                 options.max_goals_per_team(),
@@ -1596,7 +1633,10 @@ impl BestThirdRules {
         team_id: &str,
         options: ExactOptions,
     ) -> Result<Option<BestThirdStatus>, ExactError> {
-        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let tables: Vec<(&Table, &[Match])> = groups
+            .iter()
+            .map(|group| (group.table(), group.matches()))
+            .collect();
         self.status_exact(&tables, team_id, options)
     }
 
@@ -1610,7 +1650,10 @@ impl BestThirdRules {
         ranking: &Ranking,
         options: ExactOptions,
     ) -> Result<Option<BestThirdStatus>, ExactError> {
-        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let tables: Vec<(&Table, &[Match])> = groups
+            .iter()
+            .map(|group| (group.table(), group.matches()))
+            .collect();
         self.status_exact_with_ranking(&tables, team_id, ranking, options)
     }
 }
@@ -1699,9 +1742,8 @@ impl QualificationStatus {
     }
 }
 
-fn remaining_matches(table: &Table, team_id: &str) -> u32 {
-    table
-        .matches()
+fn remaining_matches(matches: &[Match], team_id: &str) -> u32 {
+    matches
         .iter()
         .filter(|fixture| {
             fixture.score().is_none()
@@ -1714,11 +1756,11 @@ fn current_third_points(table: &Table) -> Option<u32> {
     table.rows().get(2).map(|row| row.points())
 }
 
-fn max_third_points(table: &Table) -> Option<u32> {
+fn max_third_points(table: &Table, matches: &[Match]) -> Option<u32> {
     let mut maxima: Vec<u32> = table
         .rows()
         .iter()
-        .map(|row| row.points() + 3 * remaining_matches(table, row.team().id()))
+        .map(|row| row.points() + 3 * remaining_matches(matches, row.team().id()))
         .collect();
 
     maxima.sort_unstable_by(|left, right| right.cmp(left));
@@ -1738,13 +1780,12 @@ fn third_highest_points(table: &Table) -> Option<u32> {
 /// other cannot both earn three points from that match. Only `3^n` outcomes
 /// are considered (six matches in a four-team group), so this is cheap enough
 /// to use from the conservative status calculation.
-fn max_third_points_exact(table: &Table) -> Option<u32> {
+fn max_third_points_exact(table: &Table, matches: &[Match]) -> Option<u32> {
     if table.rows().len() < 3 {
         return None;
     }
 
-    let remaining: Vec<usize> = table
-        .matches()
+    let remaining: Vec<usize> = matches
         .iter()
         .enumerate()
         .filter(|(_, fixture)| fixture.score().is_none())
@@ -1753,11 +1794,24 @@ fn max_third_points_exact(table: &Table) -> Option<u32> {
 
     let mut best = third_highest_points(table).unwrap_or(0);
     let mut simulation = table.clone();
-    search_max_third_points(&mut simulation, &remaining, 0, &mut best);
+    let mut simulated_matches = matches.to_vec();
+    search_max_third_points(
+        &mut simulation,
+        &mut simulated_matches,
+        &remaining,
+        0,
+        &mut best,
+    );
     Some(best)
 }
 
-fn search_max_third_points(table: &mut Table, remaining: &[usize], depth: usize, best: &mut u32) {
+fn search_max_third_points(
+    table: &mut Table,
+    matches: &mut [Match],
+    remaining: &[usize],
+    depth: usize,
+    best: &mut u32,
+) {
     if depth == remaining.len() {
         if let Some(points) = third_highest_points(table) {
             *best = (*best).max(points);
@@ -1765,14 +1819,14 @@ fn search_max_third_points(table: &mut Table, remaining: &[usize], depth: usize,
         return;
     }
 
-    if max_third_points(table).is_some_and(|upper| upper <= *best) {
+    if max_third_points(table, matches).is_some_and(|upper| upper <= *best) {
         return;
     }
 
     for score in [(1u8, 0u8), (0, 0), (0, 1)] {
-        table.set_match_score(remaining[depth], Some(score));
-        table.refresh();
-        search_max_third_points(table, remaining, depth + 1, best);
+        matches[remaining[depth]].set_score(score.0, score.1);
+        table.refresh(matches);
+        search_max_third_points(table, matches, remaining, depth + 1, best);
     }
 }
 
@@ -1793,11 +1847,11 @@ impl ValueBounds {
 
 fn criterion_bounds(
     row: &TableRow,
-    table: &Table,
+    matches: &[Match],
     criterion: Criterion,
     goal_cap: u8,
 ) -> ValueBounds {
-    let remaining = i64::from(remaining_matches(table, row.team().id()));
+    let remaining = i64::from(remaining_matches(matches, row.team().id()));
     let goals = i64::from(goal_cap) * remaining;
     match criterion {
         Criterion::Points => ValueBounds {
@@ -1840,17 +1894,17 @@ enum Domination {
 /// never play each other, so those criteria fall through to their successors.
 fn compare_rows_bounded(
     target: &TableRow,
-    target_table: &Table,
+    target_matches: &[Match],
     rival: &TableRow,
-    rival_table: &Table,
+    rival_matches: &[Match],
     ranking: &Ranking,
     goal_cap: u8,
 ) -> Domination {
     let mut current = ranking;
     loop {
         let criterion = current.criterion();
-        let ours = criterion_bounds(target, target_table, criterion, goal_cap);
-        let theirs = criterion_bounds(rival, rival_table, criterion, goal_cap);
+        let ours = criterion_bounds(target, target_matches, criterion, goal_cap);
+        let theirs = criterion_bounds(rival, rival_matches, criterion, goal_cap);
 
         if theirs.max < ours.min {
             return Domination::TargetAhead;
@@ -1917,6 +1971,7 @@ fn compare_third_rows(ranking: &Ranking, left: &TableRow, right: &TableRow) -> O
 
 fn enumerate_group_scenarios(
     table: &mut Table,
+    matches: &mut [Match],
     remaining: &[usize],
     scenarios: u128,
     max_goals_per_team: u8,
@@ -1932,9 +1987,9 @@ fn enumerate_group_scenarios(
                 let outcome = (value % 3) as usize;
                 value /= 3;
                 let (home, away) = OUTCOMES[outcome];
-                table.assign_match_score(match_index, home, away);
+                matches[match_index].set_score(home, away);
             }
-            table.refresh();
+            table.refresh(matches);
             visit(table);
         }
         return;
@@ -1950,9 +2005,9 @@ fn enumerate_group_scenarios(
             value /= scorelines;
             let home = (scoreline / goals_per_team) as u8;
             let away = (scoreline % goals_per_team) as u8;
-            table.assign_match_score(match_index, home, away);
+            matches[match_index].set_score(home, away);
         }
-        table.refresh();
+        table.refresh(matches);
         visit(table);
     }
 }
@@ -1980,6 +2035,7 @@ impl PositionTracker {
 
 fn enumerate_scenarios(
     table: &mut Table,
+    matches: &mut [Match],
     remaining_indices: &[usize],
     scenarios: u128,
     max_goals_per_team: u8,
@@ -1999,10 +2055,10 @@ fn enumerate_scenarios(
             let home_goals = (scoreline / goals_per_team) as u8;
             let away_goals = (scoreline % goals_per_team) as u8;
 
-            table.assign_match_score(match_index, home_goals, away_goals);
+            matches[match_index].set_score(home_goals, away_goals);
         }
 
-        table.refresh();
+        table.refresh(matches);
 
         for row in table.rows() {
             let tracker = &mut trackers[team_indices[row.team().id()]];
@@ -2027,7 +2083,7 @@ mod tests {
         Arc::new(Team::new(id, id))
     }
 
-    fn four_team_table() -> Table {
+    fn four_team_table() -> (Table, Vec<Match>) {
         let a = team("A");
         let b = team("B");
         let c = team("C");
@@ -2039,7 +2095,7 @@ mod tests {
         }
 
         // A and B each win all four matches against C and D.
-        for fixture in [
+        let mut matches = vec![
             Match::played(None, a.clone(), c.clone(), 2, 0),
             Match::played(None, c.clone(), a.clone(), 0, 2),
             Match::played(None, a.clone(), d.clone(), 2, 0),
@@ -2048,19 +2104,17 @@ mod tests {
             Match::played(None, c.clone(), b.clone(), 0, 2),
             Match::played(None, b.clone(), d.clone(), 2, 0),
             Match::played(None, d.clone(), b.clone(), 0, 2),
-        ] {
-            table.add_match(fixture).unwrap();
-        }
+        ];
 
         // A-B and C-D are still to be played.
-        table.add_match(Match::unplayed(None, a, b)).unwrap();
-        table.add_match(Match::unplayed(None, c, d)).unwrap();
+        matches.push(Match::unplayed(None, a, b));
+        matches.push(Match::unplayed(None, c, d));
 
-        table.refresh();
-        table
+        table.refresh(&matches);
+        (table, matches)
     }
 
-    fn rivals_play_each_other_table() -> Table {
+    fn rivals_play_each_other_table() -> (Table, Vec<Match>) {
         let t = team("T");
         let r1 = team("R1");
         let r2 = team("R2");
@@ -2070,34 +2124,32 @@ mod tests {
             table.add_team(team);
         }
 
-        for fixture in [
+        let mut matches = vec![
             Match::played(None, t.clone(), r1.clone(), 1, 0),
             Match::played(None, t.clone(), r2.clone(), 1, 0),
             Match::played(None, r1.clone(), r2.clone(), 5, 0),
             Match::played(None, r2.clone(), r1.clone(), 5, 0),
-        ] {
-            table.add_match(fixture).unwrap();
-        }
+        ];
+        matches.push(Match::unplayed(None, r1, r2));
 
-        table.add_match(Match::unplayed(None, r1, r2)).unwrap();
-        table.refresh();
-        table
+        table.refresh(&matches);
+        (table, matches)
     }
 
     #[test]
     fn third_place_maximum_accounts_for_rivals_playing_each_other() {
-        let table = rivals_play_each_other_table();
+        let (table, matches) = rivals_play_each_other_table();
 
-        assert_eq!(max_third_points(&table), Some(6));
-        assert_eq!(max_third_points_exact(&table), Some(4));
+        assert_eq!(max_third_points(&table, &matches), Some(6));
+        assert_eq!(max_third_points_exact(&table, &matches), Some(4));
     }
 
     #[test]
     fn calculates_conservative_position_bounds() {
-        let table = four_team_table();
+        let (table, matches) = four_team_table();
 
-        let a = PositionBounds::calculate(&table, "A").unwrap();
-        let c = PositionBounds::calculate(&table, "C").unwrap();
+        let a = PositionBounds::calculate(&table, &matches, "A").unwrap();
+        let c = PositionBounds::calculate(&table, &matches, "C").unwrap();
 
         assert_eq!((a.best(), a.worst()), (1, 2));
         assert_eq!((c.best(), c.worst()), (3, 4));
@@ -2105,13 +2157,13 @@ mod tests {
 
     #[test]
     fn marks_guaranteed_and_possible_slots() {
-        let table = four_team_table();
+        let (table, matches) = four_team_table();
         let rules = QualificationRules::new()
             .slot("CL", "Champions League", 1..=2)
             .slot("EL", "Europa League", 3..=3)
             .slot("REL", "Relegation", 4..=4);
 
-        let qualification = rules.qualify_table(&table);
+        let qualification = rules.qualify_table(&table, &matches);
         let a = qualification
             .iter()
             .find(|team| team.team_id() == "A")
@@ -2132,12 +2184,12 @@ mod tests {
 
     #[test]
     fn renders_a_zone_column() {
-        let mut table = four_team_table();
+        let (mut table, matches) = four_team_table();
         let rules = QualificationRules::new()
             .slot("CL", "Champions League", 1..=2)
             .slot("REL", "Relegation", 4..=4);
 
-        let rendered = rules.render_table(&mut table);
+        let rendered = rules.render_table(&mut table, &matches);
 
         assert!(rendered.contains("Zone"));
         assert!(rendered.contains("CL"));
@@ -2148,13 +2200,14 @@ mod tests {
     fn exact_points_match_scenario_exact_without_remaining_matches() {
         let group = best_third_group("A");
         let table = group.table();
+        let matches = group.matches();
         let rules = QualificationRules::new()
             .slot("TOP", "Top two", 1..=2)
             .slot("BOTTOM", "Bottom two", 3..=4);
 
-        let points = rules.qualify_table(table);
+        let points = rules.qualify_table(table, matches);
         let exact = rules
-            .qualify_table_exact(table, ExactOptions::default())
+            .qualify_table_exact(table, matches, ExactOptions::default())
             .unwrap();
 
         assert_eq!(points.len(), exact.len());
@@ -2179,18 +2232,17 @@ mod tests {
         for team in [&a, &b, &c, &d] {
             table.add_team(team.clone());
         }
-        for (home, away) in [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)] {
-            table
-                .add_match(Match::played(None, home.clone(), away.clone(), 1, 0))
-                .unwrap();
-        }
-        table.refresh();
+        let matches: Vec<Match> = [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)]
+            .into_iter()
+            .map(|(home, away)| Match::played(None, home.clone(), away.clone(), 1, 0))
+            .collect();
+        table.refresh(&matches);
 
         let rules =
             QualificationRules::new()
                 .slot("W", "Winner", 1..=1)
                 .slot("R", "Runner-up", 2..=2);
-        let statuses = rules.qualify_table(&table);
+        let statuses = rules.qualify_table(&table, &matches);
 
         let winner = statuses
             .iter()
@@ -2213,15 +2265,16 @@ mod tests {
 
     #[test]
     fn exact_points_tighten_bounds_when_rivals_play_each_other() {
-        let table = rivals_play_each_other_table();
+        let (table, matches) = rivals_play_each_other_table();
         let rules = QualificationRules::new()
             .slot("CL", "Champions League", 1..=2)
             .slot("EL", "Europa League", 3..=3);
 
-        let conservative = PositionBounds::calculate(&table, "T").unwrap();
-        let exact_points = rules.qualify_table_with(&table, QualificationModel::ExactPoints);
+        let conservative = PositionBounds::calculate(&table, &matches, "T").unwrap();
+        let exact_points =
+            rules.qualify_table_with(&table, &matches, QualificationModel::ExactPoints);
         let exact = rules
-            .qualify_table_exact(&table, ExactOptions::default())
+            .qualify_table_exact(&table, &matches, ExactOptions::default())
             .unwrap();
 
         let exact_points_t = exact_points
@@ -2249,11 +2302,13 @@ mod tests {
 
     #[test]
     fn exact_rejects_too_many_remaining_matches() {
-        let table = four_team_table();
+        let (table, matches) = four_team_table();
         let rules = QualificationRules::new();
         let options = ExactOptions::default().with_max_remaining_matches(1);
 
-        let error = rules.qualify_table_exact(&table, options).unwrap_err();
+        let error = rules
+            .qualify_table_exact(&table, &matches, options)
+            .unwrap_err();
 
         assert_eq!(
             error,
@@ -2266,11 +2321,13 @@ mod tests {
 
     #[test]
     fn exact_rejects_too_many_scenarios() {
-        let table = four_team_table();
+        let (table, matches) = four_team_table();
         let rules = QualificationRules::new();
         let options = ExactOptions::new(2, 10, 100);
 
-        let error = rules.qualify_table_exact(&table, options).unwrap_err();
+        let error = rules
+            .qualify_table_exact(&table, &matches, options)
+            .unwrap_err();
 
         assert_eq!(
             error,
@@ -2283,21 +2340,21 @@ mod tests {
 
     #[test]
     fn exact_rejects_scenario_count_overflow() {
-        let mut table = four_team_table();
+        let (mut table, mut matches) = four_team_table();
         let a = table.row_by_id("A").unwrap().team_shared().clone();
         let b = table.row_by_id("B").unwrap().team_shared().clone();
 
         for _ in 0..6 {
-            table
-                .add_match(Match::unplayed(None, a.clone(), b.clone()))
-                .unwrap();
+            matches.push(Match::unplayed(None, a.clone(), b.clone()));
         }
-        table.refresh();
+        table.refresh(&matches);
 
         let rules = QualificationRules::new();
         let options = ExactOptions::new(8, 255, u128::MAX);
 
-        let error = rules.qualify_table_exact(&table, options).unwrap_err();
+        let error = rules
+            .qualify_table_exact(&table, &matches, options)
+            .unwrap_err();
 
         assert_eq!(
             error,
@@ -2487,7 +2544,10 @@ mod tests {
         let a = group_with_third_record("A", 1, 6);
         let b = group_with_third_record("B", 7, 2);
         let groups = [&a, &b];
-        let tables: Vec<&Table> = groups.iter().map(|group| group.table()).collect();
+        let tables: Vec<(&Table, &[Match])> = groups
+            .iter()
+            .map(|group| (group.table(), group.matches()))
+            .collect();
         let rules = BestThirdRules::new(1);
 
         assert_eq!(

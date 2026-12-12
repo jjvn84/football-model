@@ -292,26 +292,22 @@ impl Ranking {
                 sub_table.add_team(row.team_shared().clone());
             }
 
-            for fixture in matches {
-                if sub_table.contains_team(fixture.home_team())
-                    && sub_table.contains_team(fixture.away_team())
-                {
-                    let result = sub_table.add_match(fixture.clone());
-                    debug_assert!(
-                        result.is_ok(),
-                        "match between teams present in sub-table must be valid"
-                    );
-                }
-            }
+            let sub_matches: Vec<Match> = matches
+                .iter()
+                .filter(|fixture| {
+                    sub_table.contains_team(fixture.home_team())
+                        && sub_table.contains_team(fixture.away_team())
+                })
+                .cloned()
+                .collect();
 
-            sub_table.refresh();
+            sub_table.refresh(&sub_matches);
 
             if let (Some(sub_row1), Some(sub_row2)) = (
                 sub_table.row_by_id(row1.team().id()),
                 sub_table.row_by_id(row2.team().id()),
             ) {
-                let result =
-                    child.compare_rows(sub_table.rows(), sub_table.matches(), sub_row1, sub_row2);
+                let result = child.compare_rows(sub_table.rows(), &sub_matches, sub_row1, sub_row2);
                 if result != Ordering::Equal {
                     return result;
                 }

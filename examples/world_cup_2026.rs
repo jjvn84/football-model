@@ -483,7 +483,7 @@ fn main() {
         // Every group match has been played, so the current ordinal position
         // is final. The conservative bounds can still be inconclusive for
         // teams level on points, so use the position directly here.
-        for qualification in rules.qualify_table(group.table()) {
+        for qualification in rules.qualify_table(group.table(), group.matches()) {
             let Some(slot) = rules.slot_at(qualification.position()) else {
                 continue;
             };

@@ -14,8 +14,9 @@ use crate::team::{SharedTeam, Team};
 
 /// A group or league.
 ///
-/// A group owns its team list, its matches and a [`Table`]. Adding a match
-/// through [`add_match`](Group::add_match) refreshes the table automatically.
+/// A group owns its team list and its matches. Its [`Table`] is a derived view
+/// that is recalculated from those matches. Adding a match through
+/// [`add_match`](Group::add_match) refreshes the table automatically.
 #[derive(Debug, Clone)]
 pub struct Group {
     id: String,
@@ -100,7 +101,7 @@ impl Group {
 
     /// Recalculates the table.
     pub fn refresh(&mut self) {
-        self.table.refresh();
+        self.table.refresh(&self.matches);
     }
 
     /// Adds a match and refreshes the table.
@@ -108,7 +109,7 @@ impl Group {
     /// Both teams must already be part of the group.
     pub fn add_match(&mut self, fixture: Match) -> Result<(), TableError> {
         self.push_match(fixture)?;
-        self.table.refresh();
+        self.table.refresh(&self.matches);
         Ok(())
     }
 
@@ -137,31 +138,41 @@ impl Group {
             Some((home, away)) => self.matches[index].set_score(home, away),
             None => self.matches[index].clear_score(),
         }
-        self.table.set_match_score(index, score);
-        self.table.refresh();
+        self.table.refresh(&self.matches);
         Ok(())
     }
 
     /// Clears the score and shoot-out of every match in the group and
     /// recalculates the table.
     pub fn clear_results(&mut self) {
-        for (index, fixture) in self.matches.iter_mut().enumerate() {
+        for fixture in &mut self.matches {
             fixture.clear_score();
             fixture.set_penalties(None);
-            self.table.set_match_score(index, None);
         }
-        self.table.refresh();
+        self.table.refresh(&self.matches);
     }
 
     /// Sets a team's manual tie-breaker value and recalculates the table.
     pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
-        self.table.set_tiebreak(team_id, value)
+        self.table.set_tiebreak(team_id, value)?;
+        self.table.refresh(&self.matches);
+        Ok(())
     }
 
     /// Adds a match without recalculating the table. Useful for bulk
     /// operations such as cross-table parsing.
     fn push_match(&mut self, fixture: Match) -> Result<(), TableError> {
-        self.table.add_match(fixture.clone())?;
+        if !self.table.contains_team(fixture.home_team()) {
+            return Err(TableError::HomeTeamNotFound(
+                fixture.home_team().id().to_owned(),
+            ));
+        }
+        if !self.table.contains_team(fixture.away_team()) {
+            return Err(TableError::AwayTeamNotFound(
+                fixture.away_team().id().to_owned(),
+            ));
+        }
+
         self.matches.push(fixture);
         Ok(())
     }
@@ -259,7 +270,7 @@ impl Group {
     /// Refreshes the table and renders the group with optional teams and
     /// match list.
     pub fn render_with(&mut self, options: GroupRenderOptions) -> String {
-        self.table.refresh();
+        self.table.refresh(&self.matches);
         let mut output = String::new();
 
         output.push_str(&self.name);
@@ -313,7 +324,7 @@ impl Group {
     ///
     /// See [`QualificationRules::qualify_table`] for the model.
     pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
-        self.table.qualify(rules)
+        self.table.qualify(&self.matches, rules)
     }
 
     /// Recalculates the table and returns exact qualification status by
@@ -323,7 +334,7 @@ impl Group {
         rules: &QualificationRules,
         options: ExactOptions,
     ) -> Result<Vec<TeamQualification>, ExactError> {
-        self.table.qualify_exact(rules, options)
+        self.table.qualify_exact(&self.matches, rules, options)
     }
 
     /// Recalculates the table and renders the group name followed by a table
@@ -332,7 +343,7 @@ impl Group {
         let mut output = String::new();
         output.push_str(&self.name);
         output.push_str("\n\n");
-        output.push_str(&rules.render_table(&mut self.table));
+        output.push_str(&rules.render_table(&mut self.table, &self.matches));
         output
     }
 }
@@ -493,6 +504,19 @@ mod tests {
                 .unwrap_err();
 
         assert!(matches!(error, CrossTableError::InvalidColumnCount { .. }));
+    }
+
+    #[test]
+    fn rejects_matches_with_unknown_teams() {
+        let mut group = Group::new("test", "Test", Ranking::goals_difference());
+        let a = group.add_team(Team::new("A", "A"));
+        let unknown = Team::new("B", "B").into();
+
+        let error = group
+            .add_match(Match::played(None, a, unknown, 1, 0))
+            .unwrap_err();
+
+        assert_eq!(error, TableError::AwayTeamNotFound("B".to_owned()));
     }
 
     #[test]

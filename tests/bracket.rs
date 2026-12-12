@@ -35,7 +35,7 @@ fn routes_group_qualifiers_into_a_knockout_bracket() {
     let teams = teams_by_id(&[&group_a, &group_b]);
     let mut slots = SlotAssignments::new();
     for (group, prefix) in [(&group_a, "A"), (&group_b, "B")] {
-        let qualification = rules.qualify_table(group.table());
+        let qualification = rules.qualify_table(group.table(), group.matches());
         for (position, team) in qualification.iter().enumerate() {
             let slot = format!("{prefix}{}", position + 1);
             if team.is_guaranteed(&slot) {
