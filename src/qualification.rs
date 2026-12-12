@@ -649,7 +649,7 @@ impl PositionBounds {
         for fixture in table.matches() {
             if fixture.score().is_none() {
                 let home = *index_by_id.get(fixture.home_team().id())?;
-                let away = *index_by_id.get(fixture.guest_team().id())?;
+                let away = *index_by_id.get(fixture.away_team().id())?;
                 remaining.push((home, away));
             }
         }
@@ -1705,7 +1705,7 @@ fn remaining_matches(table: &Table, team_id: &str) -> u32 {
         .iter()
         .filter(|fixture| {
             fixture.score().is_none()
-                && (fixture.home_team().id() == team_id || fixture.guest_team().id() == team_id)
+                && (fixture.home_team().id() == team_id || fixture.away_team().id() == team_id)
         })
         .count() as u32
 }
@@ -1931,8 +1931,8 @@ fn enumerate_group_scenarios(
             for &match_index in remaining {
                 let outcome = (value % 3) as usize;
                 value /= 3;
-                let (home, guest) = OUTCOMES[outcome];
-                table.assign_match_score(match_index, home, guest);
+                let (home, away) = OUTCOMES[outcome];
+                table.assign_match_score(match_index, home, away);
             }
             table.refresh();
             visit(table);
@@ -1949,8 +1949,8 @@ fn enumerate_group_scenarios(
             let scoreline = value % scorelines;
             value /= scorelines;
             let home = (scoreline / goals_per_team) as u8;
-            let guest = (scoreline % goals_per_team) as u8;
-            table.assign_match_score(match_index, home, guest);
+            let away = (scoreline % goals_per_team) as u8;
+            table.assign_match_score(match_index, home, away);
         }
         table.refresh();
         visit(table);
@@ -1997,9 +1997,9 @@ fn enumerate_scenarios(
             remaining /= scorelines;
 
             let home_goals = (scoreline / goals_per_team) as u8;
-            let guest_goals = (scoreline % goals_per_team) as u8;
+            let away_goals = (scoreline % goals_per_team) as u8;
 
-            table.assign_match_score(match_index, home_goals, guest_goals);
+            table.assign_match_score(match_index, home_goals, away_goals);
         }
 
         table.refresh();
@@ -2179,9 +2179,9 @@ mod tests {
         for team in [&a, &b, &c, &d] {
             table.add_team(team.clone());
         }
-        for (home, guest) in [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)] {
+        for (home, away) in [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)] {
             table
-                .add_match(Match::played(None, home.clone(), guest.clone(), 1, 0))
+                .add_match(Match::played(None, home.clone(), away.clone(), 1, 0))
                 .unwrap();
         }
         table.refresh();
@@ -2312,7 +2312,7 @@ mod tests {
             teams.push(group.add_team(Team::new(format!("{id}{index}"), format!("{id} {index}"))));
         }
 
-        for (home, guest, home_score, guest_score) in [
+        for (home, away, home_score, away_score) in [
             (0, 1, 1, 0),
             (0, 2, 1, 0),
             (0, 3, 1, 0),
@@ -2324,9 +2324,9 @@ mod tests {
                 .add_match(Match::played(
                     None,
                     teams[home].clone(),
-                    teams[guest].clone(),
+                    teams[away].clone(),
                     home_score,
-                    guest_score,
+                    away_score,
                 ))
                 .unwrap();
         }

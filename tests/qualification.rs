@@ -14,14 +14,14 @@ fn four_team_group(id: &str, results: &[(usize, usize, u8, u8)]) -> Group {
         teams.push(group.add_team(Team::new(format!("{id}{index}"), format!("{id} {index}"))));
     }
 
-    for &(home, guest, home_score, guest_score) in results {
+    for &(home, away, home_score, away_score) in results {
         group
             .add_match(Match::played(
                 None,
                 teams[home - 1].clone(),
-                teams[guest - 1].clone(),
+                teams[away - 1].clone(),
                 home_score,
-                guest_score,
+                away_score,
             ))
             .unwrap();
     }
@@ -583,12 +583,12 @@ fn exact_best_third_factors_independent_groups() {
                 .collect();
 
             for home in 0..4 {
-                for guest in (home + 1)..4 {
+                for away in (home + 1)..4 {
                     group
                         .add_match(Match::unplayed(
                             None,
                             teams[home].clone(),
-                            teams[guest].clone(),
+                            teams[away].clone(),
                         ))
                         .unwrap();
                 }
@@ -662,7 +662,7 @@ fn brute_best_third_status(
                 .map(|fixture| {
                     (
                         fixture.home_team().id().to_owned(),
-                        fixture.guest_team().id().to_owned(),
+                        fixture.away_team().id().to_owned(),
                     )
                 })
                 .collect()
@@ -688,13 +688,13 @@ fn brute_best_third_status(
         let mut simulations: Vec<Group> = groups.iter().map(|group| Group::clone(group)).collect();
 
         for (group_index, fixtures) in remaining.iter().enumerate() {
-            for (home, guest) in fixtures {
+            for (home, away) in fixtures {
                 let scoreline = value % per_match;
                 value /= per_match;
                 let home_goals = (scoreline / goals_per_team) as u8;
-                let guest_goals = (scoreline % goals_per_team) as u8;
+                let away_goals = (scoreline % goals_per_team) as u8;
                 simulations[group_index]
-                    .set_result(home, guest, Some((home_goals, guest_goals)))
+                    .set_result(home, away, Some((home_goals, away_goals)))
                     .unwrap();
             }
         }

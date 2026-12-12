@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 use std::error::Error;
 use std::fmt;
 
-use crate::fixture::Match;
+use crate::fixture::{Match, Side};
 use crate::qualification::{ExactError, ExactOptions, QualificationRules, TeamQualification};
 use crate::ranking::Ranking;
 use crate::team::{SharedTeam, Team};
@@ -73,54 +73,42 @@ impl TableRow {
         self.points = 0;
 
         for fixture in matches {
-            let Some((home_score, guest_score)) = fixture.score() else {
+            let Some((home_score, away_score)) = fixture.score() else {
                 continue;
             };
 
-            let is_home = fixture.home_team().id() == self.team.id();
-            let is_guest = fixture.guest_team().id() == self.team.id();
-
-            if !is_home && !is_guest {
+            let side = if fixture.home_team().id() == self.team.id() {
+                Side::Home
+            } else if fixture.away_team().id() == self.team.id() {
+                Side::Away
+            } else {
                 continue;
-            }
+            };
 
             self.played += 1;
 
-            if is_home {
-                self.goals_for += home_score as u32;
-                self.goals_against += guest_score as u32;
+            let (goals_for, goals_against) = side.orient((home_score, away_score));
+            self.goals_for += u32::from(goals_for);
+            self.goals_against += u32::from(goals_against);
 
-                match home_score.cmp(&guest_score) {
-                    Ordering::Greater => {
-                        self.won += 1;
-                        self.points += 3;
-                    }
-                    Ordering::Equal => {
-                        self.drawn += 1;
-                        self.points += 1;
-                    }
-                    Ordering::Less => {
-                        self.lost += 1;
-                    }
-                }
-            } else {
-                self.goals_for += guest_score as u32;
-                self.goals_against += home_score as u32;
-                self.goals_away += guest_score as u32;
+            if side == Side::Away {
+                self.goals_away += u32::from(goals_for);
+            }
 
-                match guest_score.cmp(&home_score) {
-                    Ordering::Greater => {
-                        self.won += 1;
+            match goals_for.cmp(&goals_against) {
+                Ordering::Greater => {
+                    self.won += 1;
+                    if side == Side::Away {
                         self.wins_away += 1;
-                        self.points += 3;
                     }
-                    Ordering::Equal => {
-                        self.drawn += 1;
-                        self.points += 1;
-                    }
-                    Ordering::Less => {
-                        self.lost += 1;
-                    }
+                    self.points += 3;
+                }
+                Ordering::Equal => {
+                    self.drawn += 1;
+                    self.points += 1;
+                }
+                Ordering::Less => {
+                    self.lost += 1;
                 }
             }
         }
@@ -277,9 +265,9 @@ impl Table {
                 fixture.home_team().id().to_owned(),
             ));
         }
-        if !self.contains_team(fixture.guest_team()) {
-            return Err(TableError::GuestTeamNotFound(
-                fixture.guest_team().id().to_owned(),
+        if !self.contains_team(fixture.away_team()) {
+            return Err(TableError::AwayTeamNotFound(
+                fixture.away_team().id().to_owned(),
             ));
         }
 
@@ -289,9 +277,9 @@ impl Table {
 
     /// Overwrites the score of a match by index. Used by the exact scenario
     /// search.
-    pub(crate) fn assign_match_score(&mut self, index: usize, home: u8, guest: u8) {
+    pub(crate) fn assign_match_score(&mut self, index: usize, home: u8, away: u8) {
         if let Some(fixture) = self.matches.get_mut(index) {
-            fixture.assign_score(home, guest);
+            fixture.set_score(home, away);
         }
     }
 
@@ -299,7 +287,7 @@ impl Table {
     pub(crate) fn set_match_score(&mut self, index: usize, score: Option<(u8, u8)>) {
         if let Some(fixture) = self.matches.get_mut(index) {
             match score {
-                Some((home, guest)) => fixture.set_score(home, guest),
+                Some((home, away)) => fixture.set_score(home, away),
                 None => fixture.clear_score(),
             }
         }
@@ -483,13 +471,13 @@ pub enum TableError {
     /// The home team of a match is not registered in the table.
     HomeTeamNotFound(String),
     /// The away team of a match is not registered in the table.
-    GuestTeamNotFound(String),
+    AwayTeamNotFound(String),
     /// No fixture between the two teams exists.
     MatchNotFound {
         /// The requested home team.
         home: String,
         /// The requested away team.
-        guest: String,
+        away: String,
     },
     /// A team is not registered in the table.
     TeamNotFound(String),
@@ -501,11 +489,11 @@ impl fmt::Display for TableError {
             Self::HomeTeamNotFound(team_id) => {
                 write!(f, "home team \"{team_id}\" is not in the table")
             }
-            Self::GuestTeamNotFound(team_id) => {
-                write!(f, "guest team \"{team_id}\" is not in the table")
+            Self::AwayTeamNotFound(team_id) => {
+                write!(f, "away team \"{team_id}\" is not in the table")
             }
-            Self::MatchNotFound { home, guest } => {
-                write!(f, "no fixture between \"{home}\" and \"{guest}\"")
+            Self::MatchNotFound { home, away } => {
+                write!(f, "no fixture between \"{home}\" and \"{away}\"")
             }
             Self::TeamNotFound(team_id) => write!(f, "team \"{team_id}\" is not in the table"),
         }
@@ -591,7 +579,7 @@ mod tests {
             table.add_team(team);
         }
 
-        for (home, guest, home_score, guest_score) in [
+        for (home, away, home_score, away_score) in [
             (a.clone(), c.clone(), 2, 0),
             (d.clone(), a.clone(), 0, 1),
             (a.clone(), d.clone(), 0, 1),
@@ -602,7 +590,7 @@ mod tests {
             (c.clone(), b.clone(), 1, 1),
         ] {
             table
-                .add_match(Match::played(None, home, guest, home_score, guest_score))
+                .add_match(Match::played(None, home, away, home_score, away_score))
                 .unwrap();
         }
         table.refresh();
@@ -707,7 +695,7 @@ mod tests {
             .add_match(Match::played(None, a, b, 1, 0))
             .unwrap_err();
 
-        assert_eq!(error, TableError::GuestTeamNotFound("B".to_owned()));
+        assert_eq!(error, TableError::AwayTeamNotFound("B".to_owned()));
     }
 
     #[test]

@@ -119,23 +119,22 @@ impl Group {
     pub fn set_result(
         &mut self,
         home_team_id: &str,
-        guest_team_id: &str,
+        away_team_id: &str,
         score: Option<(u8, u8)>,
     ) -> Result<(), TableError> {
         let index = self
             .matches
             .iter()
             .position(|fixture| {
-                fixture.home_team().id() == home_team_id
-                    && fixture.guest_team().id() == guest_team_id
+                fixture.home_team().id() == home_team_id && fixture.away_team().id() == away_team_id
             })
             .ok_or_else(|| TableError::MatchNotFound {
                 home: home_team_id.to_owned(),
-                guest: guest_team_id.to_owned(),
+                away: away_team_id.to_owned(),
             })?;
 
         match score {
-            Some((home, guest)) => self.matches[index].set_score(home, guest),
+            Some((home, away)) => self.matches[index].set_score(home, away),
             None => self.matches[index].clear_score(),
         }
         self.table.set_match_score(index, score);
@@ -179,7 +178,7 @@ impl Group {
     /// ```
     ///
     /// Each normal cell consists of two numbers: the home team's goals and
-    /// the guest team's goals. The diagonal is a dummy token such as `---`.
+    /// the away team's goals. The diagonal is a dummy token such as `---`.
     /// Cross-tables do not contain dates, so the generated matches have no
     /// date.
     pub fn parse_cross_table(
@@ -226,7 +225,7 @@ impl Group {
             let home_team = teams[row_index].clone();
             let mut token_index = 1;
 
-            for (column_index, guest_team) in teams.iter().enumerate() {
+            for (column_index, away_team) in teams.iter().enumerate() {
                 if row_index == column_index {
                     // Dummy value such as "---"; no team plays itself.
                     token_index += 1;
@@ -234,16 +233,16 @@ impl Group {
                 }
 
                 let home_score = parse_score(tokens[token_index], row_index + 1, column_index + 1)?;
-                let guest_score =
+                let away_score =
                     parse_score(tokens[token_index + 1], row_index + 1, column_index + 1)?;
                 token_index += 2;
 
                 group.push_match(Match::played(
                     None,
                     home_team.clone(),
-                    guest_team.clone(),
+                    away_team.clone(),
                     home_score,
-                    guest_score,
+                    away_score,
                 ))?;
             }
         }
@@ -276,7 +275,7 @@ impl Group {
         if options.show_matches {
             for fixture in &self.matches {
                 match fixture.score() {
-                    Some((home_score, guest_score)) => {
+                    Some((home_score, away_score)) => {
                         output.push_str(&format!(
                             "  {:<16}  {:<12}  -  {:<12}  {:>2} : {:>2}\n",
                             fixture
@@ -284,9 +283,9 @@ impl Group {
                                 .map(|date| date.to_string())
                                 .unwrap_or_default(),
                             fixture.home_team().name(),
-                            fixture.guest_team().name(),
+                            fixture.away_team().name(),
                             home_score,
-                            guest_score,
+                            away_score,
                         ));
                     }
                     None => {
@@ -297,7 +296,7 @@ impl Group {
                                 .map(|date| date.to_string())
                                 .unwrap_or_default(),
                             fixture.home_team().name(),
-                            fixture.guest_team().name(),
+                            fixture.away_team().name(),
                         ));
                     }
                 }

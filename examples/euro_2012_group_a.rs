@@ -15,20 +15,20 @@ fn add_match(
     group: &mut Group,
     date: MatchDate,
     home: &str,
-    guest: &str,
+    away: &str,
     home_score: u8,
-    guest_score: u8,
+    away_score: u8,
 ) {
     let home = group.team_shared(home).expect("home team");
-    let guest = group.team_shared(guest).expect("guest team");
+    let away = group.team_shared(away).expect("away team");
 
     group
         .add_match(Match::played(
             Some(date),
             home,
-            guest,
+            away,
             home_score,
-            guest_score,
+            away_score,
         ))
         .expect("both teams belong to the group");
 }

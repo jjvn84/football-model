@@ -294,7 +294,7 @@ impl Ranking {
 
             for fixture in matches {
                 if sub_table.contains_team(fixture.home_team())
-                    && sub_table.contains_team(fixture.guest_team())
+                    && sub_table.contains_team(fixture.away_team())
                 {
                     let result = sub_table.add_match(fixture.clone());
                     debug_assert!(

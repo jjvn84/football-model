@@ -82,7 +82,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 
-use crate::fixture::{Match, MatchDate, MatchResult};
+use crate::fixture::{Match, MatchDate, Side};
 use crate::qualification::SlotId;
 use crate::team::{SharedTeam, Team};
 
@@ -179,15 +179,6 @@ impl Participant {
     }
 }
 
-/// Which side hosts the first leg of a two-legged tie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FirstLegHost {
-    /// The bracket match's home participant hosts the first leg.
-    Home,
-    /// The bracket match's away participant hosts the first leg.
-    Away,
-}
-
 /// How a knockout tie is played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LegFormat {
@@ -197,7 +188,7 @@ pub enum LegFormat {
     /// then a penalty shoot-out.
     TwoLegged {
         /// Which side hosts the first leg.
-        first_leg_host: FirstLegHost,
+        first_leg_host: Side,
         /// Whether the away-goals rule breaks a level aggregate score.
         away_goals: bool,
     },
@@ -207,7 +198,7 @@ impl LegFormat {
     /// A two-legged tie with the home side hosting first and no away-goals rule.
     pub fn two_legged() -> Self {
         Self::TwoLegged {
-            first_leg_host: FirstLegHost::Home,
+            first_leg_host: Side::Home,
             away_goals: false,
         }
     }
@@ -221,7 +212,7 @@ impl LegFormat {
     }
 
     /// Returns a copy with the specified first-leg host.
-    pub fn with_first_leg_host(mut self, host: FirstLegHost) -> Self {
+    pub fn with_first_leg_host(mut self, host: Side) -> Self {
         if let Self::TwoLegged { first_leg_host, .. } = &mut self {
             *first_leg_host = host;
         }
@@ -495,11 +486,11 @@ impl TieProgress {
         let Some(penalties) = second.penalties() else {
             return TieStatus::AwaitingPenalties;
         };
-        let (home, away) = if second.home_team().id() == self.fixture.home().id() {
-            penalties
-        } else {
-            (penalties.1, penalties.0)
-        };
+        let side = self
+            .fixture
+            .side_of(second.home_team())
+            .expect("recorded leg teams belong to the tie");
+        let (home, away) = side.orient(penalties);
         if home == away {
             TieStatus::AwaitingPenalties
         } else {
@@ -588,7 +579,7 @@ impl TieProgress {
             });
         }
 
-        for team in [leg.home_team().id(), leg.guest_team().id()] {
+        for team in [leg.home_team().id(), leg.away_team().id()] {
             if team != self.fixture.home().id() && team != self.fixture.away().id() {
                 return Err(BracketError::LegTeamMismatch {
                     match_id: self.fixture.id().clone(),
@@ -620,27 +611,21 @@ impl TieProgress {
 }
 
 /// The team that must host a leg for the configured first-leg host.
-fn expected_leg_home(
-    fixture: &BracketFixture,
-    first_leg_host: FirstLegHost,
-    index: LegIndex,
-) -> &Team {
-    match (first_leg_host, index) {
-        (FirstLegHost::Home, LegIndex::First) | (FirstLegHost::Away, LegIndex::Second) => {
-            fixture.home()
-        }
-        _ => fixture.away(),
-    }
+fn expected_leg_home(fixture: &BracketFixture, first_leg_host: Side, index: LegIndex) -> &Team {
+    let host = match index {
+        LegIndex::First => first_leg_host,
+        LegIndex::Second => first_leg_host.flip(),
+    };
+    fixture.team(host)
 }
 
 /// A leg's score in the tie's home/away order.
 fn normalise_leg(leg: &Match, fixture: &BracketFixture) -> (u8, u8) {
-    let (home, away) = leg.score().expect("recorded legs are played");
-    if leg.home_team().id() == fixture.home().id() {
-        (home, away)
-    } else {
-        (away, home)
-    }
+    let score = leg.score().expect("recorded legs are played");
+    let side = fixture
+        .side_of(leg.home_team())
+        .expect("recorded leg teams belong to the tie");
+    side.orient(score)
 }
 
 /// Away goals for each participant, from the tie's home perspective.
@@ -648,14 +633,14 @@ fn away_goals_scored(
     first: &Match,
     second: &Match,
     fixture: &BracketFixture,
-    first_leg_host: FirstLegHost,
+    first_leg_host: Side,
 ) -> (u8, u8) {
     let (first_home, first_away) = normalise_leg(first, fixture);
     let (second_home, second_away) = normalise_leg(second, fixture);
 
     match first_leg_host {
-        FirstLegHost::Home => (second_home, first_away),
-        FirstLegHost::Away => (first_home, second_away),
+        Side::Home => (second_home, first_away),
+        Side::Away => (first_home, second_away),
     }
 }
 
@@ -697,14 +682,22 @@ impl BracketMatch {
         self.stage.as_deref()
     }
 
+    /// The participant on `side`.
+    pub fn participant(&self, side: Side) -> &Participant {
+        match side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+    }
+
     /// The home participant.
     pub fn home(&self) -> &Participant {
-        &self.home
+        self.participant(Side::Home)
     }
 
     /// The away participant.
     pub fn away(&self) -> &Participant {
-        &self.away
+        self.participant(Side::Away)
     }
 
     /// Sets the tie format, for example a two-legged tie with away goals.
@@ -927,8 +920,8 @@ impl Bracket {
                         continue;
                     };
 
-                    let first = build_leg(fixture, *first, first_leg_host == FirstLegHost::Home);
-                    let second = build_leg(fixture, *second, first_leg_host == FirstLegHost::Away);
+                    let first = build_leg(fixture, *first, first_leg_host);
+                    let second = build_leg(fixture, *second, first_leg_host.flip());
                     match results.record_legs(id, fixture, first, second) {
                         Ok(()) => {}
                         // A level tie without a shoot-out has no winner yet, so
@@ -943,7 +936,7 @@ impl Bracket {
                     let Some(result) = legs.get(id).or_else(|| legs.get(&format!("{id}:1"))) else {
                         continue;
                     };
-                    let played = build_leg(fixture, *result, true);
+                    let played = build_leg(fixture, *result, Side::Home);
                     if let Some(outcome) = BracketOutcome::from_match(&played) {
                         results.insert(id, outcome);
                     }
@@ -1067,22 +1060,13 @@ fn resolve_participant(
 
 /// Builds one played leg from a tie-relative result.
 ///
-/// `tie_home_hosts` says whether the bracket home team hosts this leg. When it
-/// does not, both the teams and the score are reversed.
-fn build_leg(fixture: &BracketFixture, result: LegResult, tie_home_hosts: bool) -> Match {
-    let (home, away) = if tie_home_hosts {
-        (fixture.home_shared().clone(), fixture.away_shared().clone())
-    } else {
-        (fixture.away_shared().clone(), fixture.home_shared().clone())
-    };
-    let (score, penalties) = if tie_home_hosts {
-        (result.score, result.penalties)
-    } else {
-        (
-            (result.score.1, result.score.0),
-            result.penalties.map(|(home, away)| (away, home)),
-        )
-    };
+/// `host` is the side that hosts this leg. When the away participant hosts,
+/// both the teams and the score are reversed.
+fn build_leg(fixture: &BracketFixture, result: LegResult, host: Side) -> Match {
+    let home = fixture.team_shared(host).clone();
+    let away = fixture.team_shared(host.flip()).clone();
+    let score = host.orient(result.score);
+    let penalties = result.penalties.map(|penalties| host.orient(penalties));
 
     let mut played = Match::played(None, home, away, score.0, score.1);
     if let Some((home, away)) = penalties {
@@ -1283,24 +1267,11 @@ impl BracketOutcome {
     /// without a penalty shoot-out. Penalties are used when the regular-time
     /// score is level.
     pub fn from_match(fixture: &Match) -> Option<Self> {
-        match fixture.result() {
-            MatchResult::Winner(winner) => {
-                let (winner, loser) = if winner.id() == fixture.home_team().id() {
-                    (
-                        fixture.home_team_shared().clone(),
-                        fixture.guest_team_shared().clone(),
-                    )
-                } else {
-                    (
-                        fixture.guest_team_shared().clone(),
-                        fixture.home_team_shared().clone(),
-                    )
-                };
-
-                Some(Self { winner, loser })
-            }
-            MatchResult::Draw | MatchResult::NotPlayed => None,
-        }
+        let winning_side = fixture.winner_side()?;
+        Some(Self {
+            winner: fixture.team_shared(winning_side).clone(),
+            loser: fixture.team_shared(winning_side.flip()).clone(),
+        })
     }
 
     /// The winning team.
@@ -1392,7 +1363,7 @@ impl BracketResults {
     /// The winner is decided by aggregate score, then by away goals when the
     /// format enables them, then by a penalty shoot-out on the second leg.
     /// Both legs must be played and contain exactly the tie's two teams, and
-    /// their home sides must follow [`FirstLegHost`]. All validation happens
+    /// their home sides must follow [`Side`]. All validation happens
     /// before anything is written.
     pub fn record_legs(
         &mut self,
@@ -1421,7 +1392,7 @@ impl BracketResults {
                     leg: leg_index,
                 });
             }
-            for team in [leg.home_team().id(), leg.guest_team().id()] {
+            for team in [leg.home_team().id(), leg.away_team().id()] {
                 if team != fixture.home().id() && team != fixture.away().id() {
                     return Err(BracketError::LegTeamMismatch {
                         match_id: id,
@@ -1501,11 +1472,10 @@ impl BracketResults {
         let Some(penalties) = second.penalties() else {
             return Err(BracketError::TieHasNoWinner(id.clone()));
         };
-        let (home, away) = if second.home_team().id() == fixture.home().id() {
-            penalties
-        } else {
-            (penalties.1, penalties.0)
-        };
+        let side = fixture
+            .side_of(second.home_team())
+            .expect("recorded leg teams belong to the tie");
+        let (home, away) = side.orient(penalties);
         if home == away {
             return Err(BracketError::TieHasNoWinner(id.clone()));
         }
@@ -1549,24 +1519,48 @@ impl BracketFixture {
         self.stage.as_deref()
     }
 
+    /// The team on `side`.
+    pub fn team(&self, side: Side) -> &Team {
+        self.team_shared(side).as_ref()
+    }
+
+    /// The team on `side` as a shared handle.
+    pub fn team_shared(&self, side: Side) -> &SharedTeam {
+        match side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+    }
+
+    /// The side on which `team` plays, if it belongs to this fixture.
+    pub fn side_of(&self, team: &Team) -> Option<Side> {
+        if team.id() == self.home.id() {
+            Some(Side::Home)
+        } else if team.id() == self.away.id() {
+            Some(Side::Away)
+        } else {
+            None
+        }
+    }
+
     /// The home team.
     pub fn home(&self) -> &Team {
-        self.home.as_ref()
+        self.team(Side::Home)
     }
 
     /// The away team.
     pub fn away(&self) -> &Team {
-        self.away.as_ref()
+        self.team(Side::Away)
     }
 
     /// The home team as a shared handle.
     pub fn home_shared(&self) -> &SharedTeam {
-        &self.home
+        self.team_shared(Side::Home)
     }
 
     /// The away team as a shared handle.
     pub fn away_shared(&self) -> &SharedTeam {
-        &self.away
+        self.team_shared(Side::Away)
     }
 
     /// How this tie is played.
@@ -1581,14 +1575,14 @@ impl BracketFixture {
 
     /// Converts the resolved pairing into an unplayed [`Match`].
     pub fn to_match(&self, date: Option<MatchDate>) -> Match {
-        Match::unplayed(date, self.home.clone(), self.away.clone())
+        self.leg(date, Side::Home)
     }
 
     /// The two legs in playing order, as unplayed matches.
     ///
     /// For a single-match tie both entries use the fixture's home/away order.
     /// For a two-legged tie the first leg's venue follows the configured
-    /// [`FirstLegHost`] and the second leg is reversed.
+    /// [`Side`] and the second leg is reversed.
     pub fn to_legs(
         &self,
         first_date: Option<MatchDate>,
@@ -1596,20 +1590,23 @@ impl BracketFixture {
     ) -> (Match, Match) {
         match self.leg_format {
             LegFormat::Single => (
-                Match::unplayed(first_date, self.home.clone(), self.away.clone()),
-                Match::unplayed(second_date, self.home.clone(), self.away.clone()),
+                self.leg(first_date, Side::Home),
+                self.leg(second_date, Side::Home),
             ),
-            LegFormat::TwoLegged { first_leg_host, .. } => match first_leg_host {
-                FirstLegHost::Home => (
-                    Match::unplayed(first_date, self.home.clone(), self.away.clone()),
-                    Match::unplayed(second_date, self.away.clone(), self.home.clone()),
-                ),
-                FirstLegHost::Away => (
-                    Match::unplayed(first_date, self.away.clone(), self.home.clone()),
-                    Match::unplayed(second_date, self.home.clone(), self.away.clone()),
-                ),
-            },
+            LegFormat::TwoLegged { first_leg_host, .. } => (
+                self.leg(first_date, first_leg_host),
+                self.leg(second_date, first_leg_host.flip()),
+            ),
         }
+    }
+
+    /// An unplayed match for a leg hosted by `host`.
+    fn leg(&self, date: Option<MatchDate>, host: Side) -> Match {
+        Match::unplayed(
+            date,
+            self.team_shared(host).clone(),
+            self.team_shared(host.flip()).clone(),
+        )
     }
 }
 
@@ -2064,7 +2061,7 @@ mod tests {
         let fixture = resolution.fixtures()[0].to_match(Some(date));
 
         assert_eq!(fixture.home_team().id(), "A");
-        assert_eq!(fixture.guest_team().id(), "B");
+        assert_eq!(fixture.away_team().id(), "B");
         assert_eq!(fixture.date(), Some(date));
         assert!(!fixture.is_played());
     }
@@ -2200,7 +2197,7 @@ mod tests {
     fn away_goals_respect_the_first_leg_host() {
         let format = LegFormat::two_legged()
             .with_away_goals(true)
-            .with_first_leg_host(FirstLegHost::Away);
+            .with_first_leg_host(Side::Away);
         let fixture = two_legged_fixture(format);
         let mut results = BracketResults::new();
 
@@ -2303,8 +2300,7 @@ mod tests {
 
     #[test]
     fn to_legs_follows_the_first_leg_host() {
-        let fixture =
-            two_legged_fixture(LegFormat::two_legged().with_first_leg_host(FirstLegHost::Away));
+        let fixture = two_legged_fixture(LegFormat::two_legged().with_first_leg_host(Side::Away));
         let (first, second) = fixture.to_legs(None, None);
         assert_eq!(first.home_team().id(), "B");
         assert_eq!(second.home_team().id(), "A");
@@ -2327,7 +2323,7 @@ mod tests {
     fn tie_legs_expose_the_aggregate_from_the_tie_perspective() {
         let format = LegFormat::two_legged()
             .with_away_goals(true)
-            .with_first_leg_host(FirstLegHost::Away);
+            .with_first_leg_host(Side::Away);
         let fixture = two_legged_fixture(format);
         let mut results = BracketResults::new();
 
@@ -2428,7 +2424,7 @@ mod tests {
                 Participant::team(team("A")),
                 Participant::team(team("B")),
             )
-            .with_leg_format(LegFormat::two_legged().with_first_leg_host(FirstLegHost::Away)),
+            .with_leg_format(LegFormat::two_legged().with_first_leg_host(Side::Away)),
         );
 
         let mut legs = HashMap::new();
@@ -2574,7 +2570,7 @@ mod tests {
     fn tie_progress_applies_away_goals_with_an_away_first_leg() {
         let format = LegFormat::two_legged()
             .with_away_goals(true)
-            .with_first_leg_host(FirstLegHost::Away);
+            .with_first_leg_host(Side::Away);
         let fixture = two_legged_fixture(format);
         let mut progress = TieProgress::new(&fixture).unwrap();
 

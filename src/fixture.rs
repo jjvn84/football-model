@@ -2,7 +2,6 @@
 
 use std::cmp::Ordering;
 use std::fmt;
-use std::sync::Arc;
 
 use crate::team::{SharedTeam, Team};
 
@@ -230,6 +229,43 @@ pub enum MatchResult<'a> {
     NotPlayed,
 }
 
+/// One side of a match: the home side or the away side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// The home side.
+    Home,
+    /// The away side.
+    Away,
+}
+
+impl Side {
+    /// The zero-based index of this side in a `(home, away)` pair.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Home => 0,
+            Self::Away => 1,
+        }
+    }
+
+    /// The opposite side.
+    pub const fn flip(self) -> Self {
+        match self {
+            Self::Home => Self::Away,
+            Self::Away => Self::Home,
+        }
+    }
+
+    /// Reorders a `(home, away)` pair so that this side comes first.
+    ///
+    /// [`Side::Home`] returns the pair unchanged; [`Side::Away`] swaps it.
+    pub fn orient<T>(self, pair: (T, T)) -> (T, T) {
+        match self {
+            Self::Home => pair,
+            Self::Away => (pair.1, pair.0),
+        }
+    }
+}
+
 /// A football match.
 ///
 /// Scores are optional so that scheduled but unplayed fixtures can be stored
@@ -241,10 +277,10 @@ pub enum MatchResult<'a> {
 #[derive(Debug, Clone)]
 pub struct Match {
     date: Option<MatchDate>,
-    home_team: Arc<Team>,
-    guest_team: Arc<Team>,
+    home_team: SharedTeam,
+    away_team: SharedTeam,
     home_score: Option<u8>,
-    guest_score: Option<u8>,
+    away_score: Option<u8>,
     penalties: Option<(u8, u8)>,
     city: Option<String>,
     stadium: Option<String>,
@@ -253,24 +289,24 @@ pub struct Match {
 
 impl Match {
     /// Creates a match. Pass `None` as the score if the match has not been
-    /// played yet, or `Some((home, guest))` if it has.
+    /// played yet, or `Some((home, away))` if it has.
     pub fn new(
         date: Option<MatchDate>,
         home_team: SharedTeam,
-        guest_team: SharedTeam,
+        away_team: SharedTeam,
         score: Option<(u8, u8)>,
     ) -> Self {
-        let (home_score, guest_score) = match score {
-            Some((home, guest)) => (Some(home), Some(guest)),
+        let (home_score, away_score) = match score {
+            Some((home, away)) => (Some(home), Some(away)),
             None => (None, None),
         };
 
         Self {
             date,
             home_team,
-            guest_team,
+            away_team,
             home_score,
-            guest_score,
+            away_score,
             penalties: None,
             city: None,
             stadium: None,
@@ -282,25 +318,21 @@ impl Match {
     pub fn played(
         date: Option<MatchDate>,
         home_team: SharedTeam,
-        guest_team: SharedTeam,
+        away_team: SharedTeam,
         home_score: u8,
-        guest_score: u8,
+        away_score: u8,
     ) -> Self {
-        Self::new(date, home_team, guest_team, Some((home_score, guest_score)))
+        Self::new(date, home_team, away_team, Some((home_score, away_score)))
     }
 
     /// Creates a match that has not been played yet.
-    pub fn unplayed(
-        date: Option<MatchDate>,
-        home_team: SharedTeam,
-        guest_team: SharedTeam,
-    ) -> Self {
-        Self::new(date, home_team, guest_team, None)
+    pub fn unplayed(date: Option<MatchDate>, home_team: SharedTeam, away_team: SharedTeam) -> Self {
+        Self::new(date, home_team, away_team, None)
     }
 
     /// Adds a penalty shoot-out result to this match.
-    pub fn with_penalties(mut self, home_penalties: u8, guest_penalties: u8) -> Self {
-        self.penalties = Some((home_penalties, guest_penalties));
+    pub fn with_penalties(mut self, home_penalties: u8, away_penalties: u8) -> Self {
+        self.penalties = Some((home_penalties, away_penalties));
         self
     }
 
@@ -321,37 +353,69 @@ impl Match {
         self.date
     }
 
+    /// The team playing on `side`.
+    pub fn team(&self, side: Side) -> &Team {
+        match side {
+            Side::Home => self.home_team.as_ref(),
+            Side::Away => self.away_team.as_ref(),
+        }
+    }
+
+    /// The team playing on `side`, as a shared handle.
+    pub fn team_shared(&self, side: Side) -> &SharedTeam {
+        match side {
+            Side::Home => &self.home_team,
+            Side::Away => &self.away_team,
+        }
+    }
+
     /// The home team.
     pub fn home_team(&self) -> &Team {
-        self.home_team.as_ref()
+        self.team(Side::Home)
     }
 
     /// The home team as a shared handle.
     pub fn home_team_shared(&self) -> &SharedTeam {
-        &self.home_team
+        self.team_shared(Side::Home)
     }
 
-    /// The guest (away) team.
-    pub fn guest_team(&self) -> &Team {
-        self.guest_team.as_ref()
+    /// The away team.
+    pub fn away_team(&self) -> &Team {
+        self.team(Side::Away)
     }
 
-    /// The guest (away) team as a shared handle.
-    pub fn guest_team_shared(&self) -> &SharedTeam {
-        &self.guest_team
+    /// The away team as a shared handle.
+    pub fn away_team_shared(&self) -> &SharedTeam {
+        self.team_shared(Side::Away)
     }
 
-    /// The regular-time score as `(home, guest)`, if the match was played.
+    /// The regular-time score as `(home, away)`, if the match was played.
     pub fn score(&self) -> Option<(u8, u8)> {
-        match (self.home_score, self.guest_score) {
-            (Some(home), Some(guest)) => Some((home, guest)),
+        match (self.home_score, self.away_score) {
+            (Some(home), Some(away)) => Some((home, away)),
             _ => None,
         }
     }
 
-    /// The penalty shoot-out score as `(home, guest)`, if there was one.
+    /// The regular-time goals scored by `side`, if the match was played.
+    pub fn score_for(&self, side: Side) -> Option<u8> {
+        match side {
+            Side::Home => self.home_score,
+            Side::Away => self.away_score,
+        }
+    }
+
+    /// The penalty shoot-out score as `(home, away)`, if there was one.
     pub fn penalties(&self) -> Option<(u8, u8)> {
         self.penalties
+    }
+
+    /// The number of penalties scored by `side`, if there was a shoot-out.
+    pub fn penalties_for(&self, side: Side) -> Option<u8> {
+        self.penalties.map(|penalties| match side {
+            Side::Home => penalties.0,
+            Side::Away => penalties.1,
+        })
     }
 
     /// The city where the match is played, if known.
@@ -389,23 +453,23 @@ impl Match {
         self.custom_id.clone().unwrap_or_else(|| self.pairing_id())
     }
 
-    /// A short ID derived from the team IDs, in the form `HOME-GUEST`, e.g.
+    /// A short ID derived from the team IDs, in the form `HOME-AWAY`, e.g.
     /// `RMA-BAR`.
     ///
     /// This remains available even when a custom competition ID is set.
     pub fn pairing_id(&self) -> String {
-        format!("{}-{}", self.home_team.id(), self.guest_team.id())
+        format!("{}-{}", self.home_team.id(), self.away_team.id())
     }
 
     /// Whether the regular-time score is known.
     pub fn is_played(&self) -> bool {
-        self.home_score.is_some() && self.guest_score.is_some()
+        self.home_score.is_some() && self.away_score.is_some()
     }
 
     /// Sets the regular-time score, returning the updated match.
-    pub fn with_score(mut self, home_score: u8, guest_score: u8) -> Self {
+    pub fn with_score(mut self, home_score: u8, away_score: u8) -> Self {
         self.home_score = Some(home_score);
-        self.guest_score = Some(guest_score);
+        self.away_score = Some(away_score);
         self
     }
 
@@ -414,34 +478,37 @@ impl Match {
     /// A [`Group`](crate::Group) that contains this match must be refreshed
     /// afterwards; use [`Group::set_result`](crate::Group::set_result) to do
     /// both in one step.
-    pub fn set_score(&mut self, home_score: u8, guest_score: u8) {
+    pub fn set_score(&mut self, home_score: u8, away_score: u8) {
         self.home_score = Some(home_score);
-        self.guest_score = Some(guest_score);
+        self.away_score = Some(away_score);
     }
 
     /// Removes the regular-time score, returning the match to "not played".
     pub fn clear_score(&mut self) {
         self.home_score = None;
-        self.guest_score = None;
+        self.away_score = None;
     }
 
     /// Adjusts one side of an optional score, returning the next score.
     ///
-    /// `side` is `0` for the home team and `1` for the guest team. Decrementing
-    /// a side that is already at zero clears the whole result, so an edited
-    /// match can return to "not played" instead of becoming a 0–0 draw.
-    /// Increments saturate at `u8::MAX`.
-    pub fn bump_score(score: Option<(u8, u8)>, side: usize, delta: i8) -> Option<(u8, u8)> {
-        assert!(side < 2, "side must be 0 (home) or 1 (guest)");
-        let (home, guest) = score.unwrap_or((0, 0));
-        let mut values = [home, guest];
+    /// `side` selects the home or away score. Decrementing a side that is
+    /// already at zero clears the whole result, so an edited match can return
+    /// to "not played" instead of becoming a 0–0 draw.
+    ///
+    /// Only the sign of `delta` matters when decrementing: any negative value
+    /// subtracts one goal, regardless of its magnitude. Positive values are
+    /// added in full and saturate at `u8::MAX`.
+    pub fn bump_score(score: Option<(u8, u8)>, side: Side, delta: i8) -> Option<(u8, u8)> {
+        let (home, away) = score.unwrap_or((0, 0));
+        let mut values = [home, away];
+        let index = side.index();
         if delta < 0 {
-            if values[side] == 0 {
+            if values[index] == 0 {
                 return None;
             }
-            values[side] -= 1;
+            values[index] -= 1;
         } else {
-            values[side] = values[side].saturating_add(delta as u8);
+            values[index] = values[index].saturating_add(delta as u8);
         }
         Some((values[0], values[1]))
     }
@@ -451,37 +518,43 @@ impl Match {
         self.penalties = penalties;
     }
 
-    /// Assigns the regular-time score in place. Used by the exact scenario
-    /// search, which repeatedly overwrites the remaining fixtures.
-    pub(crate) fn assign_score(&mut self, home: u8, guest: u8) {
-        self.set_score(home, guest);
-    }
-
     /// The winner of the match.
     ///
     /// A penalty shoot-out is only used to determine a winner when the
     /// regular-time score is a draw. For table purposes a shoot-out is still
     /// a draw.
     pub fn result(&self) -> MatchResult<'_> {
-        let Some((home_score, guest_score)) = self.score() else {
+        let Some((home_score, away_score)) = self.score() else {
             return MatchResult::NotPlayed;
         };
 
-        if home_score > guest_score {
+        if home_score > away_score {
             return MatchResult::Winner(self.home_team.as_ref());
         }
-        if home_score < guest_score {
-            return MatchResult::Winner(self.guest_team.as_ref());
+        if home_score < away_score {
+            return MatchResult::Winner(self.away_team.as_ref());
         }
 
         match self.penalties {
-            Some((home_penalties, guest_penalties)) if home_penalties > guest_penalties => {
+            Some((home_penalties, away_penalties)) if home_penalties > away_penalties => {
                 MatchResult::Winner(self.home_team.as_ref())
             }
-            Some((home_penalties, guest_penalties)) if home_penalties < guest_penalties => {
-                MatchResult::Winner(self.guest_team.as_ref())
+            Some((home_penalties, away_penalties)) if home_penalties < away_penalties => {
+                MatchResult::Winner(self.away_team.as_ref())
             }
             _ => MatchResult::Draw,
+        }
+    }
+
+    /// The side that won the match, if it has a winner.
+    ///
+    /// This uses the same rules as [`result`](Self::result): a shoot-out only
+    /// breaks a regular-time draw.
+    pub fn winner_side(&self) -> Option<Side> {
+        match self.result() {
+            MatchResult::Winner(winner) if winner.id() == self.home_team.id() => Some(Side::Home),
+            MatchResult::Winner(_) => Some(Side::Away),
+            MatchResult::Draw | MatchResult::NotPlayed => None,
         }
     }
 }
@@ -489,21 +562,21 @@ impl Match {
 impl fmt::Display for Match {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.score() {
-            Some((home, guest)) => write!(
+            Some((home, away)) => write!(
                 f,
                 "{}  {} {} : {} {}",
                 self.date.map(|date| date.to_string()).unwrap_or_default(),
                 self.home_team.name(),
                 home,
-                guest,
-                self.guest_team.name(),
+                away,
+                self.away_team.name(),
             ),
             None => write!(
                 f,
                 "{}  {} - {}",
                 self.date.map(|date| date.to_string()).unwrap_or_default(),
                 self.home_team.name(),
-                self.guest_team.name(),
+                self.away_team.name(),
             ),
         }
     }
@@ -512,6 +585,7 @@ impl fmt::Display for Match {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn teams() -> (SharedTeam, SharedTeam) {
         (
@@ -585,10 +659,58 @@ mod tests {
 
     #[test]
     fn bump_score_clears_a_result_at_zero() {
-        assert_eq!(Match::bump_score(None, 0, 1), Some((1, 0)));
-        assert_eq!(Match::bump_score(Some((1, 0)), 0, -1), Some((0, 0)));
-        assert_eq!(Match::bump_score(Some((0, 0)), 1, -1), None);
-        assert_eq!(Match::bump_score(Some((2, 1)), 1, -1), Some((2, 0)));
+        assert_eq!(Match::bump_score(None, Side::Home, 1), Some((1, 0)));
+        assert_eq!(
+            Match::bump_score(Some((1, 0)), Side::Home, -1),
+            Some((0, 0))
+        );
+        assert_eq!(Match::bump_score(Some((0, 0)), Side::Away, -1), None);
+        assert_eq!(
+            Match::bump_score(Some((2, 1)), Side::Away, -1),
+            Some((2, 0))
+        );
+    }
+
+    #[test]
+    fn bump_score_uses_only_the_sign_of_a_negative_delta() {
+        assert_eq!(
+            Match::bump_score(Some((2, 1)), Side::Home, -5),
+            Some((1, 1))
+        );
+        assert_eq!(Match::bump_score(Some((2, 1)), Side::Home, 3), Some((5, 1)));
+    }
+
+    #[test]
+    fn side_reports_orientation_and_flip() {
+        assert_eq!(Side::Home.index(), 0);
+        assert_eq!(Side::Away.index(), 1);
+        assert_eq!(Side::Home.flip(), Side::Away);
+        assert_eq!(Side::Away.flip(), Side::Home);
+        assert_eq!(Side::Home.orient((1, 2)), (1, 2));
+        assert_eq!(Side::Away.orient((1, 2)), (2, 1));
+    }
+
+    #[test]
+    fn winner_side_follows_the_result() {
+        let (a, b) = teams();
+        assert_eq!(
+            Match::played(None, a.clone(), b.clone(), 2, 0).winner_side(),
+            Some(Side::Home)
+        );
+        assert_eq!(
+            Match::played(None, a.clone(), b.clone(), 0, 2).winner_side(),
+            Some(Side::Away)
+        );
+        assert_eq!(
+            Match::played(None, a.clone(), b.clone(), 1, 1).winner_side(),
+            None
+        );
+        assert_eq!(
+            Match::played(None, a, b, 1, 1)
+                .with_penalties(4, 3)
+                .winner_side(),
+            Some(Side::Home)
+        );
     }
 
     #[test]
