@@ -483,17 +483,7 @@ impl QualificationRules {
     /// Refreshes the table and renders it with a `Zone` column containing the
     /// first slot ID for each position.
     pub fn render_table(&self, table: &mut Table, matches: &[Match]) -> String {
-        use std::fmt::Write;
-
         table.refresh(matches);
-
-        let team_width = table
-            .rows()
-            .iter()
-            .map(|row| row.team().name().chars().count())
-            .max()
-            .unwrap_or(4)
-            .max(12);
 
         let zone_width = self
             .slots()
@@ -503,49 +493,11 @@ impl QualificationRules {
             .unwrap_or(4)
             .max(4);
 
-        let mut output = String::new();
-
-        writeln!(
-            output,
-            "Pos  {:<team_width$}  Pld    W    D    L   GF   GA   GD   GW  Pts  {:<zone_width$}",
-            "Team", "Zone"
-        )
-        .expect("writing to a String cannot fail");
-
-        writeln!(
-            output,
-            "---  {}  ---  ---  ---  ---  ---  ---  ---  ---  ---  {}",
-            "-".repeat(team_width),
-            "-".repeat(zone_width)
-        )
-        .expect("writing to a String cannot fail");
-
-        for row in table.rows() {
-            let zone = self
-                .slot_at(row.position())
-                .map(|slot| slot.id().as_str())
-                .unwrap_or("");
-
-            writeln!(
-                output,
-                "{:>3}  {:<team_width$}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:<zone_width$}",
-                row.position(),
-                row.team().name(),
-                row.played(),
-                row.won(),
-                row.drawn(),
-                row.lost(),
-                row.goals_for(),
-                row.goals_against(),
-                row.goals_difference(),
-                row.goals_away(),
-                row.points(),
-                zone,
-            )
-            .expect("writing to a String cannot fail");
-        }
-
-        output
+        table.render_with_zone_column(zone_width, |row| {
+            self.slot_at(row.position())
+                .map(|slot| slot.id().as_str().to_owned())
+                .unwrap_or_default()
+        })
     }
 }
 

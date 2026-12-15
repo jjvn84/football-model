@@ -394,46 +394,109 @@ impl Table {
     }
 }
 
-impl fmt::Display for Table {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let team_width = self
-            .rows
+impl Table {
+    fn team_width(&self) -> usize {
+        self.rows
             .iter()
             .map(|row| row.team.name().chars().count())
             .max()
             .unwrap_or(4)
-            .max(12);
+            .max(12)
+    }
 
-        writeln!(
-            f,
+    fn write_header<W: fmt::Write>(
+        out: &mut W,
+        team_width: usize,
+        zone_width: Option<usize>,
+    ) -> fmt::Result {
+        write!(
+            out,
             "Pos  {:<team_width$}  Pld    W    D    L   GF   GA   GD   GW  Pts",
             "Team"
         )?;
-        writeln!(
-            f,
+        if let Some(zone_width) = zone_width {
+            write!(out, "  {:<zone_width$}", "Zone")?;
+        }
+        writeln!(out)?;
+
+        write!(
+            out,
             "---  {}  ---  ---  ---  ---  ---  ---  ---  ---  ---",
             "-".repeat(team_width)
         )?;
+        if let Some(zone_width) = zone_width {
+            write!(out, "  {}", "-".repeat(zone_width))?;
+        }
+        writeln!(out)
+    }
+
+    fn write_row<W: fmt::Write>(
+        out: &mut W,
+        row: &TableRow,
+        team_width: usize,
+        zone: Option<(usize, &str)>,
+    ) -> fmt::Result {
+        write!(
+            out,
+            "{:>3}  {:<team_width$}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}",
+            row.position,
+            row.team.name(),
+            row.played,
+            row.won,
+            row.drawn,
+            row.lost,
+            row.goals_for,
+            row.goals_against,
+            row.goals_difference,
+            row.goals_away,
+            row.points,
+        )?;
+
+        if let Some((zone_width, zone)) = zone {
+            write!(out, "  {:<zone_width$}", zone)?;
+        }
+
+        writeln!(out)
+    }
+
+    fn write_table<W: fmt::Write>(
+        &self,
+        out: &mut W,
+        zone_width: Option<usize>,
+        mut zone_for: impl FnMut(&TableRow) -> String,
+    ) -> fmt::Result {
+        let team_width = self.team_width();
+        Self::write_header(out, team_width, zone_width)?;
 
         for row in &self.rows {
-            writeln!(
-                f,
-                "{:>3}  {:<team_width$}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}  {:>3}",
-                row.position,
-                row.team.name(),
-                row.played,
-                row.won,
-                row.drawn,
-                row.lost,
-                row.goals_for,
-                row.goals_against,
-                row.goals_difference,
-                row.goals_away,
-                row.points,
-            )?;
+            match zone_width {
+                Some(zone_width) => {
+                    let zone = zone_for(row);
+                    Self::write_row(out, row, team_width, Some((zone_width, &zone)))?;
+                }
+                None => Self::write_row(out, row, team_width, None)?,
+            }
         }
 
         Ok(())
+    }
+
+    /// Renders an already-refreshed table with an extra zone column.
+    pub(crate) fn render_with_zone_column(
+        &self,
+        zone_width: usize,
+        zone_for: impl FnMut(&TableRow) -> String,
+    ) -> String {
+        let mut output = String::new();
+        self.write_table(&mut output, Some(zone_width), zone_for)
+            .expect("writing to a String cannot fail");
+        output
+    }
+}
+
+impl fmt::Display for Table {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_table(f, None, |_| String::new())
     }
 }
 
