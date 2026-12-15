@@ -605,8 +605,13 @@ impl PositionBounds {
                 let tracker = &mut trackers[team_indices[rows[row_index].team().id()]];
                 tracker.best = tracker.best.min(first_position);
                 tracker.worst = tracker.worst.max(last_position);
-                for position in first_position..=last_position {
-                    tracker.positions[position] = true;
+                for reached in tracker
+                    .positions
+                    .iter_mut()
+                    .take(last_position + 1)
+                    .skip(first_position)
+                {
+                    *reached = true;
                 }
             }
 
