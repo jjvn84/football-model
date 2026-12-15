@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Ranking::points_only_projection`, which returns the prefix of a ranking that
+  can be decided without exact goals (points, wins, away wins and the manual
+  tie-breaker).
+- `BoundsKind::ExactPointsWithDirectComparison` for bounds produced by the
+  outcome search that applies a direct-comparison child.
+
+### Changed
+
+- `QualificationRules::qualify_table` now follows the table's selected ranking.
+  It models the points-only prefix in its original order and truncates at the
+  first goal criterion, so an unmodelled criterion is never skipped. Direct
+  comparison is applied by enumerating remaining win/draw/loss outcomes when
+  the ranking uses it.
+- `BestThirdRules::status` uses the same ranking-driven calculation as group
+  qualification, including the modelled prefix, direct-comparison outcome
+  search and conservative fallback. Goal criteria stop the comparison and leave
+  the tie unresolved.
+- Qualification and elimination use only match outcomes (points or
+  win/draw/loss), never exact goal counts.
+
+### Removed
+
+- `QualificationModel` and `QualificationRules::qualify_table_with`.
+- `BestThirdModel`, `BestThirdRules::status_with` and
+  `BestThirdRules::DEFAULT_GOAL_CAP`.
+- `BestThirdRules::status_with_ranking` and `BestThirdRules::status_in_groups`;
+  use `BestThirdRules::status(tables, team_id, &ranking)`.
+- `BoundsKind::Certified` and `BoundsKind::Scenarios`.
+- The exact-scoreline exploratory backend: `ExactOptions`, `ExactError`,
+  `QualificationRules::qualify_table_exact`, `Table::qualify_exact`,
+  `Group::qualify_exact`, and the `BestThirdRules` exact search methods
+  (`status_exact`, `status_exact_with_ranking`,
+  `status_in_groups_exact`, `status_in_groups_exact_with_ranking`).
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

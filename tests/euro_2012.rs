@@ -6,7 +6,9 @@
 //! The same strategy is used by the Euro 2024 group stage and the Spanish
 //! Primera División.
 
-use football_model::{Group, Match, MatchDate, RankingStrategy, Team};
+use football_model::{
+    BoundsKind, Group, Match, MatchDate, QualificationRules, RankingStrategy, Team,
+};
 
 fn add_match(
     group: &mut Group,
@@ -345,4 +347,46 @@ fn group_d_uses_head_to_head_for_third_place() {
         ukraine.rank() < sweden.rank(),
         "Ukraine beat Sweden 2-1 and must win the direct comparison"
     );
+}
+
+#[test]
+fn group_d_qualification_uses_head_to_head() {
+    let mut group = group_d();
+    let rules = QualificationRules::new()
+        .slot("KO", "Knockout stage", 1..=2)
+        .slot("OUT", "Out", 3..=4);
+
+    let qualification = group.qualify(&rules);
+    let bounds = |team_id: &str| {
+        let team = qualification
+            .iter()
+            .find(|team| team.team_id() == team_id)
+            .unwrap();
+        (team.best_position(), team.worst_position())
+    };
+
+    // Every match has been played, so the positions are fully determined.
+    // Ukraine and Sweden are level on points, and the head-to-head result puts
+    // Ukraine third.
+    assert_eq!(bounds("ENG"), (1, 1));
+    assert_eq!(bounds("FRA"), (2, 2));
+    assert_eq!(bounds("UKR"), (3, 3));
+    assert_eq!(bounds("SWE"), (4, 4));
+
+    let england = qualification
+        .iter()
+        .find(|team| team.team_id() == "ENG")
+        .unwrap();
+    assert!(england.is_guaranteed("KO"));
+    assert_eq!(
+        england.bounds_kind(),
+        BoundsKind::ExactPointsWithDirectComparison
+    );
+
+    let ukraine = qualification
+        .iter()
+        .find(|team| team.team_id() == "UKR")
+        .unwrap();
+    assert!(!ukraine.is_guaranteed("KO"));
+    assert!(!ukraine.is_possible("KO"));
 }

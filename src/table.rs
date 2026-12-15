@@ -5,7 +5,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::fixture::{Match, Side};
-use crate::qualification::{ExactError, ExactOptions, QualificationRules, TeamQualification};
+use crate::qualification::{QualificationRules, TeamQualification};
 use crate::ranking::Ranking;
 use crate::team::{SharedTeam, Team};
 
@@ -198,7 +198,7 @@ impl TableRow {
     /// The manually entered tie-breaker value for this team.
     ///
     /// Higher is better. The value is preserved when the table is refreshed,
-    /// so it survives result edits and exact-search scenarios.
+    /// so it survives result edits and simulated outcome scenarios.
     pub fn tiebreak(&self) -> i32 {
         self.tiebreak
     }
@@ -359,10 +359,10 @@ impl Table {
         self.to_string()
     }
 
-    /// Refreshes the table and returns qualification status using the default
-    /// [`crate::QualificationModel::ExactPoints`] model.
+    /// Refreshes the table and returns points-only qualification status using
+    /// the table's selected ranking.
     ///
-    /// See [`QualificationRules::qualify_table`] for the model.
+    /// See [`QualificationRules::qualify_table`] for the calculation.
     pub fn qualify(
         &mut self,
         matches: &[Match],
@@ -370,18 +370,6 @@ impl Table {
     ) -> Vec<TeamQualification> {
         self.refresh(matches);
         rules.qualify_table(self, matches)
-    }
-
-    /// Refreshes the table and returns exact qualification status by
-    /// enumerating the remaining matches within the configured limits.
-    pub fn qualify_exact(
-        &mut self,
-        matches: &[Match],
-        rules: &QualificationRules,
-        options: ExactOptions,
-    ) -> Result<Vec<TeamQualification>, ExactError> {
-        self.refresh(matches);
-        rules.qualify_table_exact(self, matches, options)
     }
 
     /// Refreshes the table and renders it with a qualification-zone column.

@@ -1,7 +1,8 @@
-//! Exact points-only position bounds.
+//! Exact bounds for a modelled ranking prefix.
 //!
 //! [`position_bounds`] answers how high and how low a team can still finish
-//! when only points decide the table:
+//! when the table is decided by a lexicographic score built from the modelled
+//! criteria (points, wins, away wins and the manual tie-breaker):
 //!
 //! * the worst position assumes the team loses every remaining match while
 //!   rivals take as much as they can;
@@ -11,16 +12,18 @@
 //! The remaining-match graph is a union of components. When every team in a
 //! component has at most two matches left, the component is a path or a cycle
 //! and a small dynamic program computes the exact number of rivals that can
-//! reach (or stay below) a points total. For irregular graphs the component
-//! falls back to the standard per-team bound, and the result is marked as
-//! conservative.
+//! reach (or stay below) a score. For irregular graphs the component falls back
+//! to the standard per-team bound, and the result is marked as conservative.
 //!
-//! Ties on points are resolved in favour of the question being asked: the
-//! worst-position calculation lets tied rivals finish ahead, and the
+//! Ties on the modelled criteria are resolved in favour of the question being
+//! asked: the worst-position calculation lets tied rivals finish ahead, and the
 //! best-position calculation lets tied rivals finish behind. The resulting
 //! interval therefore contains every position the team can actually reach.
 
 use std::collections::HashMap;
+
+use crate::ranking::Criterion;
+use crate::table::TableRow;
 
 /// An undirected remaining fixture. `home` and `away` only decide which side
 /// receives the points from a win or a draw.
@@ -28,6 +31,139 @@ use std::collections::HashMap;
 struct Edge {
     home: usize,
     away: usize,
+}
+
+const MAX_SCORE_COMPONENTS: usize = 8;
+
+/// A lexicographic score over the modelled ranking criteria.
+///
+/// Components are stored in ranking order. Only the first `len` components are
+/// significant; the rest are padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Score {
+    values: [i64; MAX_SCORE_COMPONENTS],
+    len: u8,
+}
+
+impl Score {
+    pub(crate) fn new(len: usize) -> Self {
+        assert!(
+            (1..=MAX_SCORE_COMPONENTS).contains(&len),
+            "a points-only score needs between 1 and {MAX_SCORE_COMPONENTS} components"
+        );
+        Self {
+            values: [0; MAX_SCORE_COMPONENTS],
+            len: len as u8,
+        }
+    }
+
+    pub(crate) fn set(&mut self, index: usize, value: i64) {
+        self.values[index] = value;
+    }
+
+    fn components(&self) -> &[i64] {
+        &self.values[..usize::from(self.len)]
+    }
+}
+
+impl Ord for Score {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.components().cmp(other.components())
+    }
+}
+
+impl PartialOrd for Score {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::ops::Add for Score {
+    type Output = Self;
+
+    fn add(mut self, rhs: Self) -> Self::Output {
+        for (left, right) in self.values.iter_mut().zip(rhs.values) {
+            *left += right;
+        }
+        self
+    }
+}
+
+/// Describes the modelled prefix of a ranking as a lexicographic score.
+#[derive(Debug, Clone)]
+pub(crate) struct ScoreSpec {
+    criteria: Vec<Criterion>,
+}
+
+impl ScoreSpec {
+    pub(crate) fn new(mut criteria: Vec<Criterion>) -> Self {
+        assert!(
+            !criteria.is_empty(),
+            "the modelled ranking prefix must contain at least one criterion"
+        );
+
+        // Extra criteria beyond the fixed-size score are still sound to
+        // ignore: they are only consulted when the modelled prefix is equal,
+        // so the remaining tie is treated as unresolved.
+        criteria.truncate(MAX_SCORE_COMPONENTS);
+        Self { criteria }
+    }
+
+    pub(crate) fn initial(&self, row: &TableRow) -> Score {
+        let mut score = Score::new(self.criteria.len());
+
+        for (index, criterion) in self.criteria.iter().enumerate() {
+            let value = match criterion {
+                Criterion::Points => i64::from(row.points()),
+                Criterion::Wins => i64::from(row.won()),
+                Criterion::AwayWins => i64::from(row.wins_away()),
+                Criterion::Tiebreak => i64::from(row.tiebreak()),
+                Criterion::GoalsDifference | Criterion::GoalsFor | Criterion::GoalsAway => {
+                    unreachable!("goal criteria are not part of a points-only score")
+                }
+            };
+            score.set(index, value);
+        }
+
+        score
+    }
+
+    fn extra(&self, edge: Edge, outcome: usize, vertex: usize) -> Score {
+        let (home_points, away_points) = match outcome {
+            0 => (3, 0),
+            1 => (1, 1),
+            2 => (0, 3),
+            _ => unreachable!("a match has exactly three outcomes"),
+        };
+
+        let is_home = edge.home == vertex;
+        let points = if is_home { home_points } else { away_points };
+        let won = match outcome {
+            0 if is_home => 1,
+            2 if !is_home => 1,
+            _ => 0,
+        };
+        let away_win = match outcome {
+            2 if !is_home => 1,
+            _ => 0,
+        };
+
+        let mut score = Score::new(self.criteria.len());
+        for (index, criterion) in self.criteria.iter().enumerate() {
+            let value = match criterion {
+                Criterion::Points => points,
+                Criterion::Wins => won,
+                Criterion::AwayWins => away_win,
+                Criterion::Tiebreak => 0,
+                Criterion::GoalsDifference | Criterion::GoalsFor | Criterion::GoalsAway => {
+                    unreachable!("goal criteria are not part of a points-only score")
+                }
+            };
+            score.set(index, value);
+        }
+
+        score
+    }
 }
 
 /// One connected component of the remaining-match graph.
@@ -56,48 +192,53 @@ pub(crate) struct ExactPoints {
     pub exact: bool,
 }
 
-/// Computes exact points-only position bounds for every team.
-pub(crate) fn position_bounds(points: &[u32], remaining: &[(usize, usize)]) -> ExactPoints {
+/// Computes exact bounds for the modelled ranking prefix for every team.
+pub(crate) fn position_bounds(
+    scores: &[Score],
+    remaining: &[(usize, usize)],
+    spec: &ScoreSpec,
+) -> ExactPoints {
     let edges: Vec<Edge> = remaining
         .iter()
         .map(|&(home, away)| Edge { home, away })
         .collect();
-    let (components, _, _, _) = build_components(points.len(), &edges);
+    let (components, _, _, _) = build_components(scores.len(), &edges);
 
     ExactPoints {
-        best: best_positions(points.len(), points, remaining),
-        worst: worst_positions(points.len(), points, remaining),
+        best: best_positions(scores.len(), scores, remaining, spec),
+        worst: worst_positions(scores.len(), scores, remaining, spec),
         exact: components.iter().all(|component| component.exact),
     }
 }
 
 /// The lowest position each team can still finish in.
 ///
-/// `points` contains the team's current points, and `remaining` lists the
-/// fixtures that have not been played yet as `(home, away)` indices into
-/// `points`.
+/// `scores` contains each team's current modelled score, and `remaining` lists
+/// the fixtures that have not been played yet as `(home, away)` indices into
+/// `scores`.
 pub fn worst_positions(
     team_count: usize,
-    points: &[u32],
+    scores: &[Score],
     remaining: &[(usize, usize)],
+    spec: &ScoreSpec,
 ) -> Vec<usize> {
-    assert_eq!(points.len(), team_count);
+    assert_eq!(scores.len(), team_count);
 
     let edges: Vec<Edge> = remaining
         .iter()
         .map(|&(home, away)| Edge { home, away })
         .collect();
-    let (components, adjacency, degree, component_of) = build_components(team_count, &edges);
+    let (components, adjacency, _, component_of) = build_components(team_count, &edges);
 
-    // Current points are the only thresholds the caller asks about. Precompute
+    // Current scores are the only thresholds the caller asks about. Precompute
     // each exact component's maximum qualifying count for those values.
-    let mut max_reaching: Vec<HashMap<u32, usize>> = Vec::with_capacity(components.len());
+    let mut max_reaching: Vec<HashMap<Score, usize>> = Vec::with_capacity(components.len());
     for component in &components {
         let mut counts = HashMap::new();
         if component.exact {
-            for &threshold in points {
+            for &threshold in scores {
                 counts.entry(threshold).or_insert_with(|| {
-                    dp_component(component, &edges, points, threshold, None, None, true)
+                    dp_component(component, &edges, scores, spec, threshold, None, true)
                 });
             }
         }
@@ -107,7 +248,7 @@ pub fn worst_positions(
     let mut worst = vec![0usize; team_count];
 
     for team in 0..team_count {
-        let threshold = points[team];
+        let threshold = scores[team];
         let own = component_of[team];
         let mut total = 1;
 
@@ -120,9 +261,9 @@ pub fn worst_positions(
                 max_reaching[index]
                     .get(&threshold)
                     .copied()
-                    .expect("every current points value was precomputed")
+                    .expect("every current score value was precomputed")
             } else {
-                conservative_count(component, points, &degree, threshold, None)
+                conservative_count(component, scores, &adjacency, &edges, spec, threshold, None)
             };
         }
 
@@ -141,14 +282,25 @@ pub fn worst_positions(
             dp_component(
                 component,
                 &edges,
-                points,
+                scores,
+                spec,
                 threshold,
-                Some(team),
-                Some(&allowed),
+                Some(FixedOutcomes {
+                    skip: team,
+                    allowed: &allowed,
+                }),
                 true,
             )
         } else {
-            conservative_count(component, points, &degree, threshold, Some(team))
+            conservative_count(
+                component,
+                scores,
+                &adjacency,
+                &edges,
+                spec,
+                threshold,
+                Some(team),
+            )
         };
 
         worst[team] = total;
@@ -164,30 +316,31 @@ pub fn worst_positions(
 /// longer reach the play-offs: it is eliminated.
 pub fn best_positions(
     team_count: usize,
-    points: &[u32],
+    scores: &[Score],
     remaining: &[(usize, usize)],
+    spec: &ScoreSpec,
 ) -> Vec<usize> {
-    assert_eq!(points.len(), team_count);
+    assert_eq!(scores.len(), team_count);
 
     let edges: Vec<Edge> = remaining
         .iter()
         .map(|&(home, away)| Edge { home, away })
         .collect();
-    let (components, adjacency, degree, component_of) = build_components(team_count, &edges);
+    let (components, adjacency, _, component_of) = build_components(team_count, &edges);
 
     // A team that wins all of its remaining matches finishes on this total.
-    let targets: Vec<u32> = (0..team_count)
-        .map(|team| points[team] + 3 * degree[team] as u32)
+    let targets: Vec<Score> = (0..team_count)
+        .map(|team| max_score(scores[team], team, &adjacency, &edges, spec))
         .collect();
 
     // Maximum number of rivals that can be kept at or below each target.
-    let mut max_not_above: Vec<HashMap<u32, usize>> = Vec::with_capacity(components.len());
+    let mut max_not_above: Vec<HashMap<Score, usize>> = Vec::with_capacity(components.len());
     for component in &components {
         let mut counts = HashMap::new();
         if component.exact {
             for &target in &targets {
                 counts.entry(target).or_insert_with(|| {
-                    dp_component(component, &edges, points, target, None, None, false)
+                    dp_component(component, &edges, scores, spec, target, None, false)
                 });
             }
         }
@@ -209,7 +362,7 @@ pub fn best_positions(
             above += if component.exact {
                 component.vertices.len() - max_not_above[index][&target]
             } else {
-                conservative_above(component, points, target, None)
+                conservative_above(component, scores, target, None)
             };
         }
 
@@ -230,14 +383,17 @@ pub fn best_positions(
                 - dp_component(
                     component,
                     &edges,
-                    points,
+                    scores,
+                    spec,
                     target,
-                    Some(team),
-                    Some(&allowed),
+                    Some(FixedOutcomes {
+                        skip: team,
+                        allowed: &allowed,
+                    }),
                     false,
                 )
         } else {
-            conservative_above(component, points, target, Some(team))
+            conservative_above(component, scores, target, Some(team))
         };
 
         best[team] = 1 + above;
@@ -252,8 +408,8 @@ pub fn best_positions(
 /// never overstate it.
 fn conservative_above(
     component: &Component,
-    points: &[u32],
-    target: u32,
+    scores: &[Score],
+    target: Score,
     skip: Option<usize>,
 ) -> usize {
     component
@@ -261,7 +417,7 @@ fn conservative_above(
         .iter()
         .copied()
         .filter(|&vertex| Some(vertex) != skip)
-        .filter(|&vertex| points[vertex] > target)
+        .filter(|&vertex| scores[vertex] > target)
         .count()
 }
 
@@ -270,9 +426,11 @@ fn conservative_above(
 /// can overstate the number of rivals but never understate it.
 fn conservative_count(
     component: &Component,
-    points: &[u32],
-    degree: &[usize],
-    threshold: u32,
+    scores: &[Score],
+    adjacency: &[Vec<usize>],
+    edges: &[Edge],
+    spec: &ScoreSpec,
+    threshold: Score,
     skip: Option<usize>,
 ) -> usize {
     component
@@ -280,8 +438,24 @@ fn conservative_count(
         .iter()
         .copied()
         .filter(|&vertex| Some(vertex) != skip)
-        .filter(|&vertex| points[vertex] + 3 * degree[vertex] as u32 >= threshold)
+        .filter(|&vertex| max_score(scores[vertex], vertex, adjacency, edges, spec) >= threshold)
         .count()
+}
+
+fn max_score(
+    initial: Score,
+    vertex: usize,
+    adjacency: &[Vec<usize>],
+    edges: &[Edge],
+    spec: &ScoreSpec,
+) -> Score {
+    let mut score = initial;
+    for &edge_id in &adjacency[vertex] {
+        let edge = edges[edge_id];
+        let winning_outcome = if edge.home == vertex { 0 } else { 2 };
+        score = score + spec.extra(edge, winning_outcome, vertex);
+    }
+    score
 }
 
 /// Builds the remaining-match graph and orders each component.
@@ -424,28 +598,34 @@ fn other_endpoint(edge: Edge, vertex: usize) -> usize {
     }
 }
 
-/// The maximum number of vertices in `component` whose final points reach
-/// `threshold` (`at_least`) or stay at or below it (`!at_least`).
+/// A vertex excluded from the count whose incident edges have fixed outcomes.
+struct FixedOutcomes<'a> {
+    skip: usize,
+    /// `allowed[edge][outcome]` is true when that outcome is permitted;
+    /// outcome 0 is a home win, 1 a draw, and 2 an away win.
+    allowed: &'a [[bool; 3]],
+}
+
+/// The maximum number of vertices in `component` whose final modelled score
+/// reaches `threshold` (`at_least`) or stays at or below it (`!at_least`).
 ///
-/// `skip` is excluded from the count and its incident edges are fixed by
-/// `allowed`. `allowed[edge][outcome]` is true when that outcome is permitted;
-/// outcome 0 is a home win, 1 a draw, and 2 an away win.
+/// `fixed` excludes one vertex from the count and fixes its incident edges.
 fn dp_component(
     component: &Component,
     edges: &[Edge],
-    points: &[u32],
-    threshold: u32,
-    skip: Option<usize>,
-    allowed: Option<&[[bool; 3]]>,
+    scores: &[Score],
+    spec: &ScoreSpec,
+    threshold: Score,
+    fixed: Option<FixedOutcomes<'_>>,
     at_least: bool,
 ) -> usize {
     const NEGATIVE: i32 = i32::MIN / 2;
 
-    let qualifies = |vertex: usize, extra: u32| -> i32 {
-        if skip == Some(vertex) {
+    let qualifies = |vertex: usize, extra: Score| -> i32 {
+        if fixed.as_ref().is_some_and(|fixed| fixed.skip == vertex) {
             return 0;
         }
-        let total = points[vertex] + extra;
+        let total = scores[vertex] + extra;
         let qualifies = if at_least {
             total >= threshold
         } else {
@@ -455,8 +635,8 @@ fn dp_component(
     };
 
     let is_allowed = |edge_id: usize, outcome: usize| -> bool {
-        match allowed {
-            Some(mask) => mask[edge_id][outcome],
+        match &fixed {
+            Some(fixed) => fixed.allowed[edge_id][outcome],
             None => true,
         }
     };
@@ -480,8 +660,8 @@ fn dp_component(
                 if !is_allowed(first_edge, outcome) {
                     continue;
                 }
-                let extra = extra_points(edges[wrap], last, first_vertex)
-                    + extra_points(edges[first_edge], outcome, first_vertex);
+                let extra = spec.extra(edges[wrap], last, first_vertex)
+                    + spec.extra(edges[first_edge], outcome, first_vertex);
                 *slot = qualifies(first_vertex, extra);
             }
 
@@ -499,8 +679,8 @@ fn dp_component(
                         if previous_value == NEGATIVE {
                             continue;
                         }
-                        let extra = extra_points(edges[previous], previous_outcome, vertex)
-                            + extra_points(edges[edge], outcome, vertex);
+                        let extra = spec.extra(edges[previous], previous_outcome, vertex)
+                            + spec.extra(edges[edge], outcome, vertex);
                         let value = previous_value + qualifies(vertex, extra);
                         *slot = (*slot).max(value);
                     }
@@ -516,8 +696,8 @@ fn dp_component(
                 if previous_value == NEGATIVE {
                     continue;
                 }
-                let extra = extra_points(edges[previous], previous_outcome, last_vertex)
-                    + extra_points(edges[wrap], last, last_vertex);
+                let extra = spec.extra(edges[previous], previous_outcome, last_vertex)
+                    + spec.extra(edges[wrap], last, last_vertex);
                 best = best.max(previous_value + qualifies(last_vertex, extra));
             }
         }
@@ -529,7 +709,7 @@ fn dp_component(
     let edge_count = component.edges.len();
 
     if edge_count == 0 {
-        return qualifies(component.order[0], 0).max(0) as usize;
+        return qualifies(component.order[0], Score::new(spec.criteria.len())).max(0) as usize;
     }
 
     let first_vertex = component.order[0];
@@ -542,7 +722,7 @@ fn dp_component(
         }
         *slot = qualifies(
             first_vertex,
-            extra_points(edges[first_edge], outcome, first_vertex),
+            spec.extra(edges[first_edge], outcome, first_vertex),
         );
     }
 
@@ -560,8 +740,8 @@ fn dp_component(
                 if previous_value == NEGATIVE {
                     continue;
                 }
-                let extra = extra_points(edges[previous], previous_outcome, vertex)
-                    + extra_points(edges[edge], outcome, vertex);
+                let extra = spec.extra(edges[previous], previous_outcome, vertex)
+                    + spec.extra(edges[edge], outcome, vertex);
                 let value = previous_value + qualifies(vertex, extra);
                 *slot = (*slot).max(value);
             }
@@ -582,7 +762,7 @@ fn dp_component(
             previous_value
                 + qualifies(
                     last_vertex,
-                    extra_points(edges[last_edge], previous_outcome, last_vertex),
+                    spec.extra(edges[last_edge], previous_outcome, last_vertex),
                 ),
         );
     }
@@ -590,19 +770,43 @@ fn dp_component(
     best.max(0) as usize
 }
 
-fn extra_points(edge: Edge, outcome: usize, vertex: usize) -> u32 {
-    let home_points = [3u32, 1, 0][outcome];
-    let away_points = [0u32, 1, 3][outcome];
-    if edge.home == vertex {
-        home_points
-    } else {
-        away_points
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn points_spec() -> ScoreSpec {
+        ScoreSpec::new(vec![Criterion::Points])
+    }
+
+    fn points_scores(points: &[u32]) -> Vec<Score> {
+        let spec = points_spec();
+        points
+            .iter()
+            .map(|&points| {
+                let mut score = Score::new(spec.criteria.len());
+                score.set(0, i64::from(points));
+                score
+            })
+            .collect()
+    }
+
+    fn points_worst(team_count: usize, points: &[u32], remaining: &[(usize, usize)]) -> Vec<usize> {
+        super::worst_positions(
+            team_count,
+            &points_scores(points),
+            remaining,
+            &points_spec(),
+        )
+    }
+
+    fn points_best(team_count: usize, points: &[u32], remaining: &[(usize, usize)]) -> Vec<usize> {
+        super::best_positions(
+            team_count,
+            &points_scores(points),
+            remaining,
+            &points_spec(),
+        )
+    }
 
     /// Brute-forces the worst position by enumerating every remaining result.
     fn brute_worst(team: usize, points: &[u32], remaining: &[(usize, usize)]) -> usize {
@@ -653,7 +857,7 @@ mod tests {
     }
 
     fn assert_matches_brute_force(points: &[u32], remaining: &[(usize, usize)]) {
-        let computed = worst_positions(points.len(), points, remaining);
+        let computed = points_worst(points.len(), points, remaining);
         for (team, &position) in computed.iter().enumerate() {
             assert_eq!(
                 position,
@@ -690,7 +894,7 @@ mod tests {
         // Clearing a historical result can make the remaining graph a star.
         let points = [10, 9, 8, 7];
         let remaining = [(0, 1), (0, 2), (0, 3)];
-        let worst = worst_positions(4, &points, &remaining);
+        let worst = points_worst(4, &points, &remaining);
 
         // Team 0 loses all three, and every rival can reach at least ten
         // points by winning its only remaining match.
@@ -703,7 +907,7 @@ mod tests {
         // cycle. The walk has to stop instead of looping forever.
         let points = [6, 5];
         let remaining = [(0, 1), (1, 0)];
-        let worst = worst_positions(2, &points, &remaining);
+        let worst = points_worst(2, &points, &remaining);
 
         // Team 0 loses both, so team 1 takes six points and finishes above it.
         assert_eq!(worst[0], 2);
@@ -761,7 +965,7 @@ mod tests {
     }
 
     fn assert_best_matches_brute_force(points: &[u32], remaining: &[(usize, usize)]) {
-        let computed = best_positions(points.len(), points, remaining);
+        let computed = points_best(points.len(), points, remaining);
         for (team, &position) in computed.iter().enumerate() {
             assert_eq!(
                 position,
@@ -790,7 +994,7 @@ mod tests {
     fn a_team_that_can_win_the_table_has_a_best_position_of_one() {
         let points = [4, 9, 9];
         let remaining = [(0, 1), (0, 2)];
-        let best = best_positions(3, &points, &remaining);
+        let best = points_best(3, &points, &remaining);
 
         // Team 0 wins both and reaches ten points; neither rival can pass it.
         assert_eq!(best[0], 1);
@@ -803,7 +1007,7 @@ mod tests {
         // lose everything. It may understate the best position, which is safe.
         let points = [10, 9, 8, 7];
         let remaining = [(0, 1), (0, 2), (0, 3)];
-        let best = best_positions(4, &points, &remaining);
+        let best = points_best(4, &points, &remaining);
 
         // Team 3 wins and reaches ten points. The fallback sees no rival that
         // is certainly above ten, so it reports first even though drawing the
@@ -818,9 +1022,141 @@ mod tests {
         // even if it wins all five of its remaining matches (fifteen points).
         let points = [20, 19, 18, 17, 16, 0];
         let remaining = [(0, 5), (1, 5), (2, 5), (3, 5), (4, 5)];
-        let best = best_positions(6, &points, &remaining);
+        let best = points_best(6, &points, &remaining);
 
         assert_eq!(best[5], 6);
         assert_eq!(brute_best(5, &points, &remaining), 6);
+    }
+
+    fn score(points: i64, wins: i64, away_wins: i64) -> Score {
+        let mut score = Score::new(3);
+        score.set(0, points);
+        score.set(1, wins);
+        score.set(2, away_wins);
+        score
+    }
+
+    fn brute_worst_with_spec(
+        team: usize,
+        scores: &[Score],
+        remaining: &[(usize, usize)],
+        spec: &ScoreSpec,
+    ) -> usize {
+        let mut best = 0;
+        let scenarios = 3usize.pow(remaining.len() as u32);
+
+        for scenario in 0..scenarios {
+            let mut value = scenario;
+            let mut final_scores = scores.to_vec();
+            let mut valid = true;
+
+            for &(home, away) in remaining {
+                let outcome = value % 3;
+                value /= 3;
+
+                if home == team && outcome != 2 {
+                    valid = false;
+                    break;
+                }
+                if away == team && outcome != 0 {
+                    valid = false;
+                    break;
+                }
+
+                let edge = Edge { home, away };
+                final_scores[home] = final_scores[home] + spec.extra(edge, outcome, home);
+                final_scores[away] = final_scores[away] + spec.extra(edge, outcome, away);
+            }
+
+            if !valid {
+                continue;
+            }
+
+            let target = final_scores[team];
+            let rivals = (0..scores.len())
+                .filter(|&other| other != team && final_scores[other] >= target)
+                .count();
+            best = best.max(rivals);
+        }
+
+        1 + best
+    }
+
+    fn brute_best_with_spec(
+        team: usize,
+        scores: &[Score],
+        remaining: &[(usize, usize)],
+        spec: &ScoreSpec,
+    ) -> usize {
+        let mut best = usize::MAX;
+        let scenarios = 3usize.pow(remaining.len() as u32);
+
+        for scenario in 0..scenarios {
+            let mut value = scenario;
+            let mut final_scores = scores.to_vec();
+            let mut valid = true;
+
+            for &(home, away) in remaining {
+                let outcome = value % 3;
+                value /= 3;
+
+                if home == team && outcome != 0 {
+                    valid = false;
+                    break;
+                }
+                if away == team && outcome != 2 {
+                    valid = false;
+                    break;
+                }
+
+                let edge = Edge { home, away };
+                final_scores[home] = final_scores[home] + spec.extra(edge, outcome, home);
+                final_scores[away] = final_scores[away] + spec.extra(edge, outcome, away);
+            }
+
+            if !valid {
+                continue;
+            }
+
+            let target = final_scores[team];
+            let above = (0..scores.len())
+                .filter(|&other| other != team && final_scores[other] > target)
+                .count();
+            best = best.min(1 + above);
+        }
+
+        best
+    }
+
+    #[test]
+    fn lexicographic_scores_match_brute_force_on_a_path() {
+        let spec = ScoreSpec::new(vec![
+            Criterion::Points,
+            Criterion::Wins,
+            Criterion::AwayWins,
+        ]);
+        let scores = vec![
+            score(6, 2, 1),
+            score(6, 2, 0),
+            score(3, 1, 0),
+            score(3, 1, 1),
+        ];
+        let remaining = [(0, 1), (1, 2), (2, 3)];
+
+        let worst = super::worst_positions(scores.len(), &scores, &remaining, &spec);
+        let best = super::best_positions(scores.len(), &scores, &remaining, &spec);
+
+        for team in 0..scores.len() {
+            assert_eq!(
+                worst[team],
+                brute_worst_with_spec(team, &scores, &remaining, &spec),
+                "worst position for team {team}"
+            );
+            assert_eq!(
+                best[team],
+                brute_best_with_spec(team, &scores, &remaining, &spec),
+                "best position for team {team}"
+            );
+        }
     }
 }

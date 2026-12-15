@@ -117,6 +117,17 @@ pub enum Criterion {
 }
 
 impl Criterion {
+    /// Whether this criterion can be modelled without tracking exact goals.
+    ///
+    /// Points, wins, away wins and the manual tie-breaker all change only with
+    /// a win, draw or loss. Goal criteria need the actual scoreline.
+    pub(crate) const fn is_points_modelled(self) -> bool {
+        matches!(
+            self,
+            Self::Points | Self::Wins | Self::AwayWins | Self::Tiebreak
+        )
+    }
+
     /// Parses a criterion name as used in strategy strings.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -196,6 +207,116 @@ impl Ranking {
             || self
                 .successor()
                 .is_some_and(Ranking::uses_direct_comparison)
+    }
+
+    /// The points-only prefix of this ranking.
+    ///
+    /// Qualification and elimination are calculated without using goal
+    /// counts. This method returns the part of the ranking that can be decided
+    /// from wins, draws, losses and the manual tie-breaker, in the same priority
+    /// order as the original ranking.
+    ///
+    /// The projection stops at the first criterion it cannot model. It does
+    /// **not** skip that criterion and continue with later ones, because doing
+    /// so would change which criterion has priority. For example,
+    /// `Points,GoalsDifference,Wins` projects to `Points`, not to
+    /// `Points,Wins`.
+    ///
+    /// Direct-comparison children are projected recursively. If a child has an
+    /// unmodelled criterion after its modelled prefix, the successor of the
+    /// parent is dropped as well: the real ranking would still consult the
+    /// child's goal criteria before the parent's successor.
+    ///
+    /// Returns [`None`] when even the first criterion needs exact goals. In
+    /// that case a points-only calculation cannot prove anything about the
+    /// actual order.
+    pub fn points_only_projection(&self) -> Option<Ranking> {
+        if !self.criterion.is_points_modelled() {
+            return None;
+        }
+
+        let mut projected = Ranking::new(self.criterion);
+
+        if let Some(child) = &self.child {
+            match child.points_only_projection() {
+                Some(projected_child) => {
+                    let child_is_complete = child.is_fully_points_modelled();
+                    projected.child = Some(Box::new(projected_child));
+
+                    // An unmodelled tail in the child may still decide the
+                    // comparison before the parent successor is consulted.
+                    if !child_is_complete {
+                        return Some(projected);
+                    }
+                }
+                None => {
+                    // The child starts with an unmodelled criterion. Keep the
+                    // parent criterion, but do not fall through to a successor
+                    // that the real child could contradict.
+                    return Some(projected);
+                }
+            }
+        }
+
+        if let Some(successor) = &self.successor
+            && let Some(projected_successor) = successor.points_only_projection()
+        {
+            projected.successor = Some(Box::new(projected_successor));
+        }
+
+        Some(projected)
+    }
+
+    /// Whether every criterion in this ranking tree is points-modelled.
+    fn is_fully_points_modelled(&self) -> bool {
+        self.criterion.is_points_modelled()
+            && self
+                .child
+                .as_deref()
+                .is_none_or(Ranking::is_fully_points_modelled)
+            && self
+                .successor
+                .as_deref()
+                .is_none_or(Ranking::is_fully_points_modelled)
+    }
+
+    /// The criteria of a ranking without children, in priority order.
+    ///
+    /// Returns [`None`] if the ranking contains a direct-comparison child.
+    pub(crate) fn linear_criteria(&self) -> Option<Vec<Criterion>> {
+        let mut criteria = Vec::new();
+        let mut current = Some(self);
+
+        while let Some(ranking) = current {
+            if ranking.child.is_some() {
+                return None;
+            }
+            criteria.push(ranking.criterion);
+            current = ranking.successor.as_deref();
+        }
+
+        Some(criteria)
+    }
+
+    /// This ranking with the direct-comparison child and everything after it
+    /// removed.
+    ///
+    /// This is the sound fallback when a direct-comparison search is too large:
+    /// ties that the child would have decided are left unresolved instead of
+    /// being handed to a later criterion that has lower priority in the real
+    /// ranking.
+    pub(crate) fn without_direct_comparison(&self) -> Ranking {
+        let mut truncated = Ranking::new(self.criterion);
+
+        if self.child.is_some() {
+            return truncated;
+        }
+
+        if let Some(successor) = &self.successor {
+            truncated.successor = Some(Box::new(successor.without_direct_comparison()));
+        }
+
+        truncated
     }
 
     /// Adds/ replaces the child ranking.
@@ -635,6 +756,48 @@ mod tests {
         assert_eq!(
             fair_play.successor().unwrap().criterion(),
             Criterion::Tiebreak
+        );
+    }
+
+    #[test]
+    fn points_only_projection_stops_at_the_first_goal_criterion() {
+        let ranking = Ranking::from_strategy("Points,GoalsDifference,Wins").unwrap();
+        let projected = ranking.points_only_projection().unwrap();
+
+        assert_eq!(projected.criterion(), Criterion::Points);
+        assert!(projected.successor().is_none());
+
+        let ranking = Ranking::from_strategy("Points,Wins,AwayWins").unwrap();
+        let projected = ranking.points_only_projection().unwrap();
+        assert_eq!(
+            projected.linear_criteria().unwrap(),
+            vec![Criterion::Points, Criterion::Wins, Criterion::AwayWins]
+        );
+    }
+
+    #[test]
+    fn points_only_projection_truncates_direct_comparison_children() {
+        let ranking =
+            Ranking::from_strategy("Points(Points,GoalsDifference),GoalsDifference").unwrap();
+        let projected = ranking.points_only_projection().unwrap();
+
+        assert_eq!(projected.criterion(), Criterion::Points);
+        let child = projected.child().expect("the points child is modelled");
+        assert_eq!(child.criterion(), Criterion::Points);
+        assert!(child.successor().is_none());
+        assert!(
+            projected.successor().is_none(),
+            "the parent successor must not run before the child's goal criteria"
+        );
+    }
+
+    #[test]
+    fn points_only_projection_returns_none_when_goals_come_first() {
+        assert!(
+            Ranking::from_strategy("GoalsDifference,Points")
+                .unwrap()
+                .points_only_projection()
+                .is_none()
         );
     }
 

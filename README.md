@@ -53,9 +53,9 @@ The crate requires Rust 1.88 or newer.
   - pure away goals (competitions that still use them).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
-- **Qualification slots** with sound exact-points and tie-break-aware
-  assurance models, best third-placed teams, and bounded exact scenario
-  searches for both qualification and best-third places.
+- **Qualification slots** with sound points-only assurance that follows the
+  selected ranking and applies direct comparison when the ranking uses it,
+  and best third-placed teams.
 - **Knockout brackets** that resolve qualification slots and previous-round
   results into concrete fixtures, one or two legs per tie.
 
@@ -151,8 +151,8 @@ NAME     := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
 `Tiebreak` (also spelled `FairPlay`) compares a manually entered per-team
 value set with `Table::set_tiebreak` or `Group::set_tiebreak`. Higher values
 rank ahead, so it can hold fair-play deductions, an inverted FIFA ranking, a
-seed, or any other ordered value. The value survives table refreshes and exact
-scenario searches.
+seed, or any other ordered value. The value survives table refreshes and
+simulated outcome scenarios.
 
 A criterion with a child builds a sub-table containing only the teams that are
 equal on that criterion. For example, in
@@ -219,122 +219,54 @@ assert!(qualification[0].is_guaranteed("CL"));
 ```
 
 `TeamQualification` reports best/worst positions, guaranteed slots and
-still-possible slots. `qualify` uses the default `QualificationModel::ExactPoints`
-model: points-only, but it accounts for rivals playing each other, which is
-never less precise than the classic per-team conservative formula. Guarantees
-are always sound. `bounds` returns the positions and `bounds_kind` reports how
-they were obtained (`ExactPoints`, `Certified`, a `Conservative` fallback, or
-`Scenarios` for the exact search).
+still-possible slots. `qualify` uses the table's selected ranking and calculates
+points-only assurance: it accounts for rivals playing each other and for the
+modelled part of the ranking (points, wins, away wins and the manual
+tie-breaker). It stops at the first goal criterion, so goal difference and goals
+scored are not used for guarantees. Direct comparison is applied when the
+ranking uses it. Guarantees are always sound. `bounds` returns the positions and
+`bounds_kind` reports how they were obtained (`ExactPoints`,
+`ExactPointsWithDirectComparison`, or a `Conservative` fallback).
 
-### Choosing a qualification model
+### How qualification follows the ranking
 
-```rust
-use football_model::{QualificationModel, QualificationRules};
+The calculation uses the longest prefix of the ranking that can be decided
+without exact goals. It does not skip an unmodelled criterion:
 
-let rules = QualificationRules::new()
-    .slot("CL", "Champions League", 1..=4)
-    .slot("EL", "Europa League", 5..=6);
+| Ranking | Modelled prefix |
+| --- | --- |
+| `Points` | `Points` |
+| `Points,Wins,AwayWins` | `Points,Wins,AwayWins` |
+| `Points,GoalsDifference,Wins` | `Points` |
+| `Points(Points,GoalsDifference),GoalsDifference` | `Points(Points)` |
 
-// Default: exact points-only bounds.
-let exact_points = rules.qualify_table_with(league.table(), QualificationModel::ExactPoints);
-
-// Optional: add tie-break bounds within a per-team goal cap.
-let certified = rules.qualify_table_with(
-    league.table(),
-    QualificationModel::Certified { goal_cap: 8 },
-);
-```
-
-`ExactPoints` solves the remaining fixtures jointly, so two rivals cannot both
-take three points from the same match. On path/cycle fixture graphs the
-endpoints are exact; irregular components fall back to the conservative count.
-It needs no goal cap and never fails. `Certified` starts from those bounds and
-uses per-criterion bounds to discard rivals that cannot outrank the target on
-goal difference, goals scored, wins or the other non-head-to-head criteria. The
-result is always sound, but it assumes no team scores more than `goal_cap` goals
-in a remaining match. Rankings with a head-to-head child are not refined,
-because a direct comparison depends on the tied teams' mutual matches.
+Without a direct-comparison child, a dynamic program solves the remaining
+fixtures jointly, so two rivals cannot both take three points from the same
+match. On path/cycle fixture graphs the endpoints are exact; irregular
+components fall back to the conservative count. With a direct-comparison child,
+the remaining win/draw/loss outcomes are enumerated so the child can be applied
+to the correct tie groups. If that search is too large, the child is treated as
+unresolved and the result is reported as `Conservative`. The calculation never
+fails.
 
 For tournaments with best third-placed teams, `BestThirdRules` provides the
 corresponding group-spanning status:
 
 ```rust
-use football_model::{BestThirdModel, BestThirdRules};
+use football_model::{BestThirdRules, Ranking};
 
 let rules = BestThirdRules::new(8);
+let ranking = Ranking::from_strategy("Points,Wins,AwayWins").unwrap();
 
-// Default: bounded comparison with the default ranking and goal cap.
-let status = rules.status(&tables, "A3");
-
-// Or choose a model explicitly.
-let bounded = rules.status_with(
-    &tables,
-    "A3",
-    BestThirdModel::Bounded { ranking: &ranking, goal_cap: 8 },
-);
-let fallback = rules.status_with(
-    &tables,
-    "A3",
-    BestThirdModel::Fallback { ranking: &ranking, options },
-);
+let status = rules.status(&tables, "A3", &ranking);
 ```
 
-`Bounded` computes the maximum points each other group's third-placed team can
-reach from win/draw/loss outcomes, then uses criterion bounds to discard rivals
-that are provably behind. `Fallback` runs that bounded step first and only runs
-the exact search when the result is still undecided; if the exact limits are
-exceeded, it returns the bounded answer. Both are sound and infallible. Use
-`status_exact` when you want the exact search to report its limits as an
-`ExactError` instead of falling back.
-
-### Exact scenarios
-
-For small competitions, the remaining matches can be enumerated exactly within
-configured limits:
-
-```rust
-use football_model::ExactOptions;
-
-let options = ExactOptions::default()
-    .with_max_remaining_matches(4)
-    .with_max_goals_per_team(4)
-    .with_max_scenarios(1_000_000);
-
-let exact = league.qualify_exact(&rules, options).unwrap();
-```
-
-The search enumerates every scoreline in `0..=max_goals_per_team` for each
-remaining match, applies it to a copy of the table and records the positions
-actually reached. It is exact within that goal cap and returns
-`ExactError::TooManyRemainingMatches` or `ExactError::TooManyScenarios` when
-the configured limits would be exceeded. A scenario count that does not fit in
-a `u128` is reported as `ExactError::ScenarioCountOverflow`.
-
-### Exact best-third scenarios
-
-The best-third route can also be searched exactly across groups:
-
-```rust
-use football_model::{BestThirdRules, ExactOptions};
-
-let rules = BestThirdRules::new(1);
-let status = rules
-    .status_in_groups_exact(&groups, "A3", ExactOptions::default())
-    .unwrap();
-```
-
-By default, third-placed teams are ranked by points, goal difference and goals
-scored. Use `status_in_groups_exact_with_ranking` to supply another `Ranking`.
-Ties that the ranking cannot break are ordered by team ID, so competitions
-that use a playoff for unresolved ties must model it explicitly.
-
-Groups are independent, so the exact search enumerates each group separately
-and combines the counts instead of enumerating the Cartesian product of every
-group's remaining matches. A 12-group table with six matches left per group
-therefore costs twelve searches of `25^6` scenarios rather than one search of
-`25^72`. The `max_remaining_matches` and `max_scenarios` limits apply to the
-total work across groups; tables with fewer than three teams cannot contribute
-a third-placed team and are ignored.
+`status` uses the same ranking-driven calculation as group qualification: it
+models the ranking's points-only prefix, enumerates win/draw/loss outcomes when
+direct comparison needs the actual tie groups, and falls back conservatively
+when the search is too large. Third-placed teams are compared using the same
+modelled prefix, so goal criteria stop the comparison and leave ties
+unresolved. The result is sound and infallible.
 
 ## Knockout brackets
 

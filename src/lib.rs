@@ -11,12 +11,10 @@
 //! * [`Ranking`] — configurable ranking criteria with successor and child
 //!   (direct-comparison) relations.
 //! * [`QualificationRules`] — maps table positions to qualification slots.
-//!   [`QualificationModel`] selects exact points-only assurance or
-//!   tie-break-aware certification; bounded exact scenario searches are
-//!   available separately.
-//! * [`BestThirdRules`] — best-third calculations across groups.
-//!   [`BestThirdModel`] selects a bounded comparison or a bounded-then-exact
-//!   fallback, with the exact search factored by independent group.
+//!   It calculates points-only assurance that follows the table's ranking and
+//!   applies direct comparison when the ranking uses it.
+//! * [`BestThirdRules`] — best-third calculations across groups using the same
+//!   points-only prefix.
 //! * [`Bracket`] — knockout stage definitions and resolution from
 //!   qualification slots and recorded results, including optional two-legged
 //!   ties with away-goals tie-breaking.
@@ -117,9 +115,8 @@ pub use bracket::{
 pub use fixture::{Match, MatchDate, MatchResult, Side};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
 pub use qualification::{
-    BestThirdModel, BestThirdRules, BestThirdStatus, BoundsKind, ExactError, ExactOptions,
-    PositionBounds, QualificationModel, QualificationRules, QualificationSlot, QualificationStatus,
-    SlotId, TeamQualification, ThirdPlaceStanding,
+    BestThirdRules, BestThirdStatus, BoundsKind, PositionBounds, QualificationRules,
+    QualificationSlot, QualificationStatus, SlotId, TeamQualification, ThirdPlaceStanding,
 };
 pub use ranking::{Criterion, Ranking, RankingParseError, RankingStrategy};
 pub use table::{Table, TableError, TableRow};

@@ -7,7 +7,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::fixture::Match;
-use crate::qualification::{ExactError, ExactOptions, QualificationRules, TeamQualification};
+use crate::qualification::{QualificationRules, TeamQualification};
 use crate::ranking::Ranking;
 use crate::table::{Table, TableError};
 use crate::team::{SharedTeam, Team};
@@ -319,22 +319,12 @@ impl Group {
         output
     }
 
-    /// Recalculates the table and returns qualification status using the
-    /// default [`crate::QualificationModel::ExactPoints`] model.
+    /// Recalculates the table and returns points-only qualification status
+    /// using the group's selected ranking.
     ///
-    /// See [`QualificationRules::qualify_table`] for the model.
+    /// See [`QualificationRules::qualify_table`] for the calculation.
     pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
         self.table.qualify(&self.matches, rules)
-    }
-
-    /// Recalculates the table and returns exact qualification status by
-    /// enumerating the remaining matches within the configured limits.
-    pub fn qualify_exact(
-        &mut self,
-        rules: &QualificationRules,
-        options: ExactOptions,
-    ) -> Result<Vec<TeamQualification>, ExactError> {
-        self.table.qualify_exact(&self.matches, rules, options)
     }
 
     /// Recalculates the table and renders the group name followed by a table
