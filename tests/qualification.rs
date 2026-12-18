@@ -225,7 +225,7 @@ fn reports_a_best_third_spot_as_possible() {
 }
 
 #[test]
-fn best_third_status_ignores_goal_criteria() {
+fn best_third_status_uses_goal_criteria_for_completed_groups() {
     let a = group_with_third_record("A", 10, 15);
     let b = group_with_third_record("B", 7, 2);
     let tables: Vec<(&Table, &[Match])> = [&a, &b]
@@ -234,18 +234,18 @@ fn best_third_status_ignores_goal_criteria() {
         .collect();
     let rules = BestThirdRules::new(1);
 
-    // Both third-placed teams have three points. Goal difference would put B
-    // ahead, but the points-only calculation cannot use it.
+    // Both groups are complete, so the existing goal statistics decide the
+    // points tie between the third-placed teams.
     let by_points = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
     assert_eq!(
         rules.status(&tables, "A3", &by_points),
-        Some(BestThirdStatus::Possible)
+        Some(BestThirdStatus::Eliminated)
     );
 
     let by_goals_for = Ranking::from_strategy("Points,GoalsFor").unwrap();
     assert_eq!(
         rules.status(&tables, "A3", &by_goals_for),
-        Some(BestThirdStatus::Possible)
+        Some(BestThirdStatus::Guaranteed)
     );
 }
 
@@ -290,7 +290,7 @@ fn exact_points_bounds_account_for_rivals_playing_each_other() {
 }
 
 #[test]
-fn points_only_bounds_do_not_use_goal_difference() {
+fn points_only_bounds_do_not_speculate_with_pending_goal_difference() {
     let mut table = Table::new(Ranking::from_strategy("Points,GoalsDifference").unwrap());
     let a: SharedTeam = Team::new("A", "Team A").into();
     let b: SharedTeam = Team::new("B", "Team B").into();
@@ -301,7 +301,7 @@ fn points_only_bounds_do_not_use_goal_difference() {
     let d: SharedTeam = Team::new("D", "Team D").into();
     table.add_team(d.clone());
 
-    let matches = vec![
+    let mut matches = vec![
         Match::played(None, a.clone(), b.clone(), 1, 1),
         Match::played(None, a.clone(), c.clone(), 2, 0),
         Match::played(None, a.clone(), d.clone(), 2, 0),
@@ -311,6 +311,7 @@ fn points_only_bounds_do_not_use_goal_difference() {
         Match::played(None, b.clone(), d.clone(), 1, 0),
         Match::played(None, c.clone(), d.clone(), 0, 0),
     ];
+    matches.push(Match::unplayed(None, a.clone(), b.clone()));
     table.refresh(&matches);
 
     assert_eq!(table.row_by_id("A").unwrap().points(), 10);
@@ -329,8 +330,8 @@ fn points_only_bounds_do_not_use_goal_difference() {
         .find(|team| team.team_id() == "A")
         .unwrap();
 
-    // A and B are level on points. Goal difference favouring A cannot be used
-    // by the points-only calculation, so the top spot is not guaranteed.
+    // A and B are level on points with their mutual match still pending. The
+    // existing goal difference cannot guarantee the top spot.
     assert_eq!((a.best_position(), a.worst_position()), (1, 2));
     assert_eq!(a.bounds_kind(), BoundsKind::ExactPoints);
     assert!(!a.is_guaranteed("TOP"));
@@ -413,20 +414,20 @@ fn direct_comparison_can_break_an_overall_points_tie() {
 
     assert_eq!((a.best_position(), a.worst_position()), (1, 1));
     assert!(a.is_guaranteed("TOP"));
-    assert_eq!(a.bounds_kind(), BoundsKind::ExactPointsWithDirectComparison);
+    assert_eq!(a.bounds_kind(), BoundsKind::ExactRanking);
 
     assert_eq!((b.best_position(), b.worst_position()), (2, 2));
     assert!(!b.is_guaranteed("TOP"));
 }
 
 #[test]
-fn direct_comparison_goal_ties_remain_unresolved() {
+fn completed_direct_comparison_uses_existing_goal_difference() {
     let a: SharedTeam = Team::new("A", "Team A").into();
     let b: SharedTeam = Team::new("B", "Team B").into();
 
     // A wins 2-0 and loses 1-0. Both teams have three points and the
-    // head-to-head points are equal; goal difference would put A ahead, but
-    // goals are not part of the points-only calculation.
+    // head-to-head points are equal; the existing goal difference puts A
+    // ahead.
     let matches = vec![
         Match::played(None, a.clone(), b.clone(), 2, 0),
         Match::played(None, b.clone(), a.clone(), 1, 0),
@@ -446,10 +447,10 @@ fn direct_comparison_goal_ties_remain_unresolved() {
         .find(|team| team.team_id() == "A")
         .unwrap();
 
-    assert_eq!((a.best_position(), a.worst_position()), (1, 2));
-    assert!(!a.is_guaranteed("TOP"));
-    assert!(a.is_possible("TOP"));
-    assert_eq!(a.bounds_kind(), BoundsKind::ExactPointsWithDirectComparison);
+    assert_eq!((a.best_position(), a.worst_position()), (1, 1));
+    assert!(a.is_guaranteed("TOP"));
+    assert!(!a.is_possible("OUT"));
+    assert_eq!(a.bounds_kind(), BoundsKind::ExactRanking);
 }
 
 #[test]
@@ -532,10 +533,7 @@ fn direct_comparison_resolves_a_three_way_tie() {
     assert_eq!(position("A"), (1, 1));
     assert_eq!(position("B"), (2, 2));
     assert_eq!(position("C"), (3, 3));
-    assert_eq!(
-        qualification[0].bounds_kind(),
-        BoundsKind::ExactPointsWithDirectComparison
-    );
+    assert_eq!(qualification[0].bounds_kind(), BoundsKind::ExactRanking);
 }
 
 #[test]
@@ -573,8 +571,8 @@ fn a_goal_criterion_before_wins_truncates_the_ranking() {
     let c: SharedTeam = Team::new("C", "Team C").into();
 
     // A and B both have six points, but A has two wins and B has one win and
-    // three draws. Goal difference appears before wins in the first ranking, so
-    // the points-only model must stop at points and leave the tie unresolved.
+    // three draws. With a remaining fixture, goal difference before wins
+    // truncates the modelled ranking at points and leaves the tie unresolved.
     let matches = vec![
         Match::played(None, a.clone(), c.clone(), 1, 0),
         Match::played(None, a.clone(), c.clone(), 1, 0),
@@ -582,6 +580,7 @@ fn a_goal_criterion_before_wins_truncates_the_ranking() {
         Match::played(None, b.clone(), c.clone(), 0, 0),
         Match::played(None, b.clone(), c.clone(), 0, 0),
         Match::played(None, b.clone(), c.clone(), 0, 0),
+        Match::unplayed(None, a.clone(), c.clone()),
     ];
 
     let mut table = Table::new(Ranking::from_strategy("Points,GoalsDifference,Wins").unwrap());
@@ -602,10 +601,12 @@ fn a_goal_criterion_before_wins_truncates_the_ranking() {
         (team.best_position(), team.worst_position())
     };
 
-    assert_eq!(bounds("A"), (1, 2));
-    assert_eq!(bounds("B"), (1, 2));
+    assert_eq!(bounds("A"), (1, 3));
+    assert_eq!(bounds("B"), (1, 3));
 
-    // When wins are modelled, A's extra win breaks the tie.
+    // When wins are modelled, A's extra win breaks the tie with B and
+    // guarantees first place. B can still be tied with C on wins if C wins the
+    // remaining fixture.
     let mut table = Table::new(Ranking::from_strategy("Points,Wins").unwrap());
     table.add_team(a);
     table.add_team(b);
@@ -621,7 +622,7 @@ fn a_goal_criterion_before_wins_truncates_the_ranking() {
         (team.best_position(), team.worst_position())
     };
     assert_eq!(bounds("A"), (1, 1));
-    assert_eq!(bounds("B"), (2, 2));
+    assert_eq!(bounds("B"), (2, 3));
 }
 
 #[test]
@@ -660,7 +661,7 @@ fn away_wins_break_ties_when_the_ranking_uses_them() {
 
     assert_eq!(bounds("A"), (1, 1));
     assert_eq!(bounds("B"), (2, 2));
-    assert_eq!(qualification[0].bounds_kind(), BoundsKind::ExactPoints);
+    assert_eq!(qualification[0].bounds_kind(), BoundsKind::ExactRanking);
 
     // Without the away-wins criterion the two teams stay tied.
     let mut table = Table::new(Ranking::from_strategy("Points,Wins").unwrap());
@@ -682,32 +683,7 @@ fn away_wins_break_ties_when_the_ranking_uses_them() {
 }
 
 #[test]
-fn best_third_status_is_conservative_when_points_are_not_primary() {
-    let a = low_third_group("A");
-    let b = group_with_third_record("B", 7, 2);
-    let tables: Vec<(&Table, &[Match])> = [&a, &b]
-        .iter()
-        .map(|group| (group.table(), group.matches()))
-        .collect();
-    let rules = BestThirdRules::new(1);
-
-    let by_points = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
-    assert_eq!(
-        rules.status(&tables, "A3", &by_points),
-        Some(BestThirdStatus::Eliminated)
-    );
-
-    // With goal difference first, the points comparison cannot prove
-    // elimination; reporting it would be unsound.
-    let by_goals = Ranking::from_strategy("GoalsDifference,Points").unwrap();
-    assert_eq!(
-        rules.status(&tables, "A3", &by_goals),
-        Some(BestThirdStatus::Possible)
-    );
-}
-
-#[test]
-fn goal_first_ranking_reports_all_positions_possible() {
+fn goal_first_ranking_uses_completed_standings() {
     let a: SharedTeam = Team::new("A", "Team A").into();
     let b: SharedTeam = Team::new("B", "Team B").into();
     let c: SharedTeam = Team::new("C", "Team C").into();
@@ -731,10 +707,50 @@ fn goal_first_ranking_reports_all_positions_possible() {
         .slot("TOP", "Top", 1..=1)
         .slot("OUT", "Out", 2..=4);
     let qualification = rules.qualify_table(&table, &matches);
+    let position = |team_id: &str| {
+        let team = qualification
+            .iter()
+            .find(|team| team.team_id() == team_id)
+            .unwrap();
+        (team.best_position(), team.worst_position())
+    };
+
+    assert_eq!(position("A"), (1, 1));
+    assert_eq!(position("B"), (2, 2));
+    assert_eq!(position("C"), (3, 3));
+    assert_eq!(position("D"), (4, 4));
+    assert_eq!(qualification[0].bounds_kind(), BoundsKind::ExactRanking);
+}
+
+#[test]
+fn goal_first_ranking_with_pending_matches_reports_all_positions_possible() {
+    let a: SharedTeam = Team::new("A", "Team A").into();
+    let b: SharedTeam = Team::new("B", "Team B").into();
+    let c: SharedTeam = Team::new("C", "Team C").into();
+    let d: SharedTeam = Team::new("D", "Team D").into();
+    let matches = vec![
+        Match::played(None, a.clone(), b.clone(), 1, 0),
+        Match::played(None, a.clone(), c.clone(), 1, 0),
+        Match::played(None, a.clone(), d.clone(), 1, 0),
+        Match::played(None, b.clone(), c.clone(), 1, 0),
+        Match::played(None, b.clone(), d.clone(), 1, 0),
+        Match::unplayed(None, c.clone(), d.clone()),
+    ];
+
+    let mut table = Table::new(Ranking::from_strategy("GoalsDifference,Points").unwrap());
+    for team in [a, b, c, d] {
+        table.add_team(team);
+    }
+    table.refresh(&matches);
+
+    let rules = QualificationRules::new()
+        .slot("TOP", "Top", 1..=1)
+        .slot("OUT", "Out", 2..=4);
+    let qualification = rules.qualify_table(&table, &matches);
 
     for team in &qualification {
-        // No criterion can be decided without goals, so every team could be
-        // anywhere. The result is sound but intentionally unrefined.
+        // A goal-first ranking cannot decide pending matches from outcomes, so
+        // every team could still finish anywhere.
         assert_eq!((team.best_position(), team.worst_position()), (1, 4));
         assert_eq!(team.bounds_kind(), BoundsKind::Conservative);
         assert!(!team.is_guaranteed("TOP"));
@@ -743,7 +759,60 @@ fn goal_first_ranking_reports_all_positions_possible() {
 }
 
 #[test]
-fn best_third_uses_the_ranking_direct_comparison_path() {
+fn completed_teams_use_full_ranking_while_another_group_match_is_pending() {
+    // Group J after Argentina-Algeria, Austria-Jordan, Argentina-Austria,
+    // Jordan-Algeria and Algeria-Austria. Only Jordan-Argentina remains.
+    let mut group = Group::new("J", "J", Ranking::direct_comparison());
+    let arg = group.add_team(Team::new("ARG", "Argentina"));
+    let aut = group.add_team(Team::new("AUT", "Austria"));
+    let alg = group.add_team(Team::new("ALG", "Algeria"));
+    let jor = group.add_team(Team::new("JOR", "Jordan"));
+    for (home, away, home_goals, away_goals) in [
+        (&arg, &alg, 3, 0),
+        (&aut, &jor, 3, 1),
+        (&arg, &aut, 2, 0),
+        (&jor, &alg, 1, 2),
+        (&alg, &aut, 3, 3),
+    ] {
+        group
+            .add_match(Match::played(
+                None,
+                home.clone(),
+                away.clone(),
+                home_goals,
+                away_goals,
+            ))
+            .unwrap();
+    }
+    group.add_match(Match::unplayed(None, jor, arg)).unwrap();
+
+    let rules = QualificationRules::new()
+        .slot("FIRST", "Winner", 1..=1)
+        .slot("SECOND", "Runner-up", 2..=2);
+    let qualification = rules.qualify_table(group.table(), group.matches());
+    let bounds = |team_id: &str| {
+        let team = qualification
+            .iter()
+            .find(|team| team.team_id() == team_id)
+            .unwrap();
+        (
+            team.best_position(),
+            team.worst_position(),
+            team.is_guaranteed("SECOND"),
+        )
+    };
+
+    // Austria and Algeria are both on four points with all their matches
+    // played. The full ranking separates them by overall goal difference even
+    // though Jordan-Argentina is pending, so Austria is assured of second.
+    assert_eq!(bounds("ARG"), (1, 1, false));
+    assert_eq!(bounds("AUT"), (2, 2, true));
+    assert_eq!(bounds("ALG"), (3, 3, false));
+    assert_eq!(bounds("JOR"), (4, 4, false));
+}
+
+#[test]
+fn best_third_uses_the_table_ranking_for_group_positions() {
     let a: SharedTeam = Team::new("A", "Team A").into();
     let b: SharedTeam = Team::new("B", "Team B").into();
     let c: SharedTeam = Team::new("C", "Team C").into();
@@ -765,8 +834,9 @@ fn best_third_uses_the_ranking_direct_comparison_path() {
     let tables = [(&table, matches.as_slice())];
     let rules = BestThirdRules::new(1);
 
-    // C and D both have three points. Head-to-head puts C third, while a
-    // points-only ranking leaves the two positions unresolved.
+    // C and D both have three points. The table's direct-comparison ranking
+    // puts C third; the ranking passed to `status` only orders third-placed
+    // teams across groups.
     assert_eq!(
         rules.status(&tables, "C", &Ranking::direct_comparison()),
         Some(BestThirdStatus::Guaranteed)
@@ -774,7 +844,80 @@ fn best_third_uses_the_ranking_direct_comparison_path() {
     let points = Ranking::from_strategy("Points").unwrap();
     assert_eq!(
         rules.status(&tables, "C", &points),
-        Some(BestThirdStatus::Possible)
+        Some(BestThirdStatus::Guaranteed)
+    );
+}
+
+#[test]
+fn best_third_uses_direct_comparison_for_a_completed_team_while_group_match_pending() {
+    // Group F after Netherlands-Japan, Sweden-Tunisia, Netherlands-Sweden,
+    // Tunisia-Japan and Japan-Sweden. Only Tunisia-Netherlands remains.
+    let mut group = Group::new("F", "F", Ranking::direct_comparison());
+    let jpn = group.add_team(Team::new("JPN", "Japan"));
+    let ned = group.add_team(Team::new("NED", "Netherlands"));
+    let swe = group.add_team(Team::new("SWE", "Sweden"));
+    let tun = group.add_team(Team::new("TUN", "Tunisia"));
+    for (home, away, home_goals, away_goals) in [
+        (&ned, &jpn, 2, 2),
+        (&swe, &tun, 5, 1),
+        (&ned, &swe, 5, 1),
+        (&tun, &jpn, 0, 4),
+        (&jpn, &swe, 1, 1),
+    ] {
+        group
+            .add_match(Match::played(
+                None,
+                home.clone(),
+                away.clone(),
+                home_goals,
+                away_goals,
+            ))
+            .unwrap();
+    }
+    group.add_match(Match::unplayed(None, tun, ned)).unwrap();
+
+    let tables = [(group.table(), group.matches())];
+    let rules = BestThirdRules::new(1);
+    let third_ranking = Ranking::from_strategy("Points,GoalsDifference,GoalsFor,Tiebreak").unwrap();
+
+    // If Tunisia win, Netherlands and Sweden tie on points, but Netherlands
+    // won their head-to-head match 5-1. Sweden has completed all its matches
+    // and is always third in its group.
+    assert_eq!(
+        rules.status(&tables, "SWE", &third_ranking),
+        Some(BestThirdStatus::Guaranteed)
+    );
+}
+
+#[test]
+fn completed_teams_use_full_ranking_inside_a_pending_group_tie() {
+    // A-B is pending. C and D have completed all their matches and are tied
+    // on points; their final goal difference decides third place.
+    let mut group = four_team_group(
+        "G",
+        &[
+            (1, 3, 1, 0),
+            (1, 4, 3, 0),
+            (2, 3, 1, 0),
+            (2, 4, 3, 0),
+            (3, 4, 0, 0),
+        ],
+    );
+    let a = group.matches()[0].home_team_shared().clone();
+    let b = group.matches()[2].home_team_shared().clone();
+    group.add_match(Match::unplayed(None, a, b)).unwrap();
+
+    let tables = [(group.table(), group.matches())];
+    let rules = BestThirdRules::new(1);
+    let ranking = Ranking::from_strategy("Points,GoalsDifference,GoalsFor").unwrap();
+
+    assert_eq!(
+        rules.status(&tables, "G3", &ranking),
+        Some(BestThirdStatus::Guaranteed)
+    );
+    assert_eq!(
+        rules.status(&tables, "G4", &ranking),
+        Some(BestThirdStatus::Eliminated)
     );
 }
 

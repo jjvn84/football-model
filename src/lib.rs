@@ -11,7 +11,8 @@
 //! * [`Ranking`] — configurable ranking criteria with successor and child
 //!   (direct-comparison) relations.
 //! * [`QualificationRules`] — maps table positions to qualification slots.
-//!   It calculates points-only assurance that follows the table's ranking and
+//!   It uses recorded goal statistics for completed tables, models pending
+//!   matches from win/draw/loss outcomes, follows the table's ranking and
 //!   applies direct comparison when the ranking uses it.
 //! * [`BestThirdRules`] — best-third calculations across groups using the same
 //!   points-only prefix.

@@ -378,10 +378,7 @@ fn group_d_qualification_uses_head_to_head() {
         .find(|team| team.team_id() == "ENG")
         .unwrap();
     assert!(england.is_guaranteed("KO"));
-    assert_eq!(
-        england.bounds_kind(),
-        BoundsKind::ExactPointsWithDirectComparison
-    );
+    assert_eq!(england.bounds_kind(), BoundsKind::ExactRanking);
 
     let ukraine = qualification
         .iter()

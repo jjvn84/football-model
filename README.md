@@ -53,9 +53,10 @@ The crate requires Rust 1.88 or newer.
   - pure away goals (competitions that still use them).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
-- **Qualification slots** with sound points-only assurance that follows the
-  selected ranking and applies direct comparison when the ranking uses it,
-  and best third-placed teams.
+- **Qualification slots** with sound assurance from match outcomes that uses
+  recorded goal statistics for completed tables, follows the selected ranking
+  and applies direct comparison when the ranking uses it, plus best third-placed
+  teams.
 - **Knockout brackets** that resolve qualification slots and previous-round
   results into concrete fixtures, one or two legs per tie.
 
@@ -219,19 +220,22 @@ assert!(qualification[0].is_guaranteed("CL"));
 ```
 
 `TeamQualification` reports best/worst positions, guaranteed slots and
-still-possible slots. `qualify` uses the table's selected ranking and calculates
-points-only assurance: it accounts for rivals playing each other and for the
-modelled part of the ranking (points, wins, away wins and the manual
-tie-breaker). It stops at the first goal criterion, so goal difference and goals
-scored are not used for guarantees. Direct comparison is applied when the
-ranking uses it. Guarantees are always sound. `bounds` returns the positions and
-`bounds_kind` reports how they were obtained (`ExactPoints`,
-`ExactPointsWithDirectComparison`, or a `Conservative` fallback).
+still-possible slots. `qualify` uses the table's selected ranking. Completed
+tables use their final standings with all criteria, including the recorded goal
+statistics. While matches remain, the calculation accounts for rivals playing
+each other and for the modelled part of the ranking (points, wins, away wins
+and the manual tie-breaker), stopping at the first goal criterion because a
+pending scoreline could change it arbitrarily. Direct comparison is applied
+when the ranking uses it. Guarantees are always sound. `bounds` returns the
+positions and `bounds_kind` reports how they were obtained (`ExactRanking`,
+`ExactPoints`, `ExactPointsWithDirectComparison`, or a `Conservative`
+fallback).
 
 ### How qualification follows the ranking
 
-The calculation uses the longest prefix of the ranking that can be decided
-without exact goals. It does not skip an unmodelled criterion:
+Completed tables use the full ranking. While matches remain, the calculation
+uses the longest prefix of the ranking that can be decided from win/draw/loss
+outcomes. It does not skip an unmodelled criterion:
 
 | Ranking | Modelled prefix |
 | --- | --- |
@@ -245,7 +249,9 @@ fixtures jointly, so two rivals cannot both take three points from the same
 match. On path/cycle fixture graphs the endpoints are exact; irregular
 components fall back to the conservative count. With a direct-comparison child,
 the remaining win/draw/loss outcomes are enumerated so the child can be applied
-to the correct tie groups. If that search is too large, the child is treated as
+to the correct tie groups. A tie group whose teams have all completed their
+matches is refined with the full selected ranking even if another match in the
+table is still pending. If that search is too large, the child is treated as
 unresolved and the result is reported as `Conservative`. The calculation never
 fails.
 
@@ -261,12 +267,16 @@ let ranking = Ranking::from_strategy("Points,Wins,AwayWins").unwrap();
 let status = rules.status(&tables, "A3", &ranking);
 ```
 
-`status` uses the same ranking-driven calculation as group qualification: it
-models the ranking's points-only prefix, enumerates win/draw/loss outcomes when
-direct comparison needs the actual tie groups, and falls back conservatively
-when the search is too large. Third-placed teams are compared using the same
-modelled prefix, so goal criteria stop the comparison and leave ties
-unresolved. The result is sound and infallible.
+`status` uses each table's selected ranking for group positions and the
+supplied ranking to compare third-placed teams across groups. Completed groups
+use their final goal statistics, while groups with pending matches use the
+points-only prefix and win/draw/loss outcomes, enumerating outcomes when direct
+comparison needs the actual tie groups and falling back conservatively when the
+search is too large. A tie group whose teams have all completed their matches
+is refined with the full selected ranking even if another match in the group is
+pending. Third-placed teams are compared with the full ranking when their goal
+statistics are final, and with goal criteria unresolved while they have pending
+matches. The result is sound and infallible.
 
 ## Knockout brackets
 
