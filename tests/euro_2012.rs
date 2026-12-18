@@ -7,7 +7,7 @@
 //! Primera División.
 
 use football_model::{
-    BoundsKind, Group, Match, MatchDate, QualificationRules, RankingStrategy, Team,
+    BoundsKind, Group, Match, MatchDate, QualificationRules, RankingStrategy, SlotId, Team,
 };
 
 fn add_match(
@@ -377,13 +377,13 @@ fn group_d_qualification_uses_head_to_head() {
         .iter()
         .find(|team| team.team_id() == "ENG")
         .unwrap();
-    assert!(england.is_guaranteed("KO"));
+    assert!(england.is_guaranteed(&SlotId::new("KO")));
     assert_eq!(england.bounds_kind(), BoundsKind::ExactRanking);
 
     let ukraine = qualification
         .iter()
         .find(|team| team.team_id() == "UKR")
         .unwrap();
-    assert!(!ukraine.is_guaranteed("KO"));
-    assert!(!ukraine.is_possible("KO"));
+    assert!(!ukraine.is_guaranteed(&SlotId::new("KO")));
+    assert!(!ukraine.is_possible(&SlotId::new("KO")));
 }

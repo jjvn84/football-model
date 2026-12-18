@@ -199,7 +199,7 @@ Tables can be annotated with qualification slots. Positions are ordinal
 allocated to each destination:
 
 ```rust
-use football_model::{Group, Match, QualificationRules, Ranking, Team};
+use football_model::{Group, Match, QualificationRules, Ranking, SlotId, Team};
 
 let mut league = Group::new("demo", "Demo league", Ranking::goals_difference());
 let a = league.add_team(Team::new("A", "Team A"));
@@ -216,7 +216,7 @@ let rules = QualificationRules::new()
 println!("{}", league.render_with_qualification(&rules));
 
 let qualification = league.qualify(&rules);
-assert!(qualification[0].is_guaranteed("CL"));
+assert!(qualification[0].is_guaranteed(&SlotId::new("CL")));
 ```
 
 `TeamQualification` reports best/worst positions, guaranteed slots and

@@ -37,7 +37,7 @@
 //! # Example
 //!
 //! ```
-//! use football_model::{Group, Match, QualificationRules, Ranking, Team};
+//! use football_model::{Group, Match, QualificationRules, Ranking, SlotId, Team};
 //!
 //! let mut league = Group::new("demo", "Demo league", Ranking::goals_difference());
 //! let a = league.add_team(Team::new("A", "Team A"));
@@ -64,7 +64,7 @@
 //!     .find(|team| team.team_id() == "A")
 //!     .unwrap();
 //!
-//! assert!(team_a.is_guaranteed("CL"));
+//! assert!(team_a.is_guaranteed(&SlotId::new("CL")));
 //! ```
 
 use std::cmp::Ordering;
@@ -947,16 +947,16 @@ impl TeamQualification {
     }
 
     /// Whether the team is guaranteed to reach `slot_id`.
-    pub fn is_guaranteed(&self, slot_id: &str) -> bool {
-        self.guaranteed.iter().any(|slot| slot.as_str() == slot_id)
+    pub fn is_guaranteed(&self, slot_id: &SlotId) -> bool {
+        self.guaranteed.contains(slot_id)
     }
 
     /// Whether `slot_id` is among the reachable slots.
     ///
     /// See [`possible`](TeamQualification::possible) for the upper-bound
     /// caveat.
-    pub fn is_possible(&self, slot_id: &str) -> bool {
-        self.possible.iter().any(|slot| slot.as_str() == slot_id)
+    pub fn is_possible(&self, slot_id: &SlotId) -> bool {
+        self.possible.contains(slot_id)
     }
 }
 
@@ -1704,13 +1704,13 @@ mod tests {
             .find(|team| team.team_id() == "C")
             .unwrap();
 
-        assert!(a.is_guaranteed("CL"));
-        assert!(a.is_possible("CL"));
-        assert!(!a.is_possible("EL"));
+        assert!(a.is_guaranteed(&SlotId::new("CL")));
+        assert!(a.is_possible(&SlotId::new("CL")));
+        assert!(!a.is_possible(&SlotId::new("EL")));
 
-        assert!(!c.is_guaranteed("EL"));
-        assert!(c.is_possible("EL"));
-        assert!(c.is_possible("REL"));
+        assert!(!c.is_guaranteed(&SlotId::new("EL")));
+        assert!(c.is_possible(&SlotId::new("EL")));
+        assert!(c.is_possible(&SlotId::new("REL")));
     }
 
     #[test]
@@ -1792,8 +1792,8 @@ mod tests {
             ),
             (1, 2)
         );
-        assert!(exact_points_t.is_guaranteed("CL"));
-        assert!(!exact_points_t.is_possible("EL"));
+        assert!(exact_points_t.is_guaranteed(&SlotId::new("CL")));
+        assert!(!exact_points_t.is_possible(&SlotId::new("EL")));
     }
 
     fn best_third_group(id: &str) -> Group {

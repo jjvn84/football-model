@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   win/draw/loss), never exact goal counts.
 - `BoundsKind` is `#[non_exhaustive]` so new variants can be added without a
   breaking change.
+- `TeamQualification::is_guaranteed` and `is_possible` now take `&SlotId`
+  instead of `&str`.
 - `PositionBounds` is now a plain value type; `PositionBounds::calculate` was
   removed. Use `QualificationRules::qualify_table` (or
   `BestThirdRules::status`) and `TeamQualification::bounds` /

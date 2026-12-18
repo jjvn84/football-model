@@ -1,6 +1,6 @@
 use football_model::{
     BestThirdRules, BestThirdStatus, BoundsKind, Group, Match, QualificationRules, Ranking,
-    SharedTeam, Table, Team,
+    SharedTeam, SlotId, Table, Team,
 };
 
 fn group_tables<'a>(groups: &'a [&'a Group]) -> Vec<(&'a Table, &'a [Match])> {
@@ -82,14 +82,14 @@ fn calculates_qualification_for_a_league() {
 
     assert_eq!(team_a.best_position(), 1);
     assert_eq!(team_a.worst_position(), 2);
-    assert!(team_a.is_guaranteed("CL"));
-    assert!(!team_a.is_possible("EL"));
+    assert!(team_a.is_guaranteed(&SlotId::new("CL")));
+    assert!(!team_a.is_possible(&SlotId::new("EL")));
 
     assert_eq!(team_c.best_position(), 3);
     assert_eq!(team_c.worst_position(), 4);
-    assert!(!team_c.is_guaranteed("EL"));
-    assert!(team_c.is_possible("EL"));
-    assert!(team_c.is_possible("REL"));
+    assert!(!team_c.is_guaranteed(&SlotId::new("EL")));
+    assert!(team_c.is_possible(&SlotId::new("EL")));
+    assert!(team_c.is_possible(&SlotId::new("REL")));
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn points_only_bounds_do_not_speculate_with_pending_goal_difference() {
     // existing goal difference cannot guarantee the top spot.
     assert_eq!((a.best_position(), a.worst_position()), (1, 2));
     assert_eq!(a.bounds_kind(), BoundsKind::ExactPoints);
-    assert!(!a.is_guaranteed("TOP"));
+    assert!(!a.is_guaranteed(&SlotId::new("TOP")));
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn exact_points_can_guarantee_a_slot() {
     let exact = rules.qualify_table(&table, &matches);
     let exact_a = exact.iter().find(|team| team.team_id() == "A").unwrap();
 
-    assert!(exact_a.is_guaranteed("R16"));
+    assert!(exact_a.is_guaranteed(&SlotId::new("R16")));
     assert_eq!(exact_a.worst_position(), 2);
 }
 
@@ -413,11 +413,11 @@ fn direct_comparison_can_break_an_overall_points_tie() {
         .unwrap();
 
     assert_eq!((a.best_position(), a.worst_position()), (1, 1));
-    assert!(a.is_guaranteed("TOP"));
+    assert!(a.is_guaranteed(&SlotId::new("TOP")));
     assert_eq!(a.bounds_kind(), BoundsKind::ExactRanking);
 
     assert_eq!((b.best_position(), b.worst_position()), (2, 2));
-    assert!(!b.is_guaranteed("TOP"));
+    assert!(!b.is_guaranteed(&SlotId::new("TOP")));
 }
 
 #[test]
@@ -448,8 +448,8 @@ fn completed_direct_comparison_uses_existing_goal_difference() {
         .unwrap();
 
     assert_eq!((a.best_position(), a.worst_position()), (1, 1));
-    assert!(a.is_guaranteed("TOP"));
-    assert!(!a.is_possible("OUT"));
+    assert!(a.is_guaranteed(&SlotId::new("TOP")));
+    assert!(!a.is_possible(&SlotId::new("OUT")));
     assert_eq!(a.bounds_kind(), BoundsKind::ExactRanking);
 }
 
@@ -481,10 +481,10 @@ fn direct_comparison_considers_a_remaining_mutual_match() {
     // tie unresolved.
     assert_eq!((a.best_position(), a.worst_position()), (1, 2));
     assert_eq!((b.best_position(), b.worst_position()), (1, 2));
-    assert!(!a.is_guaranteed("TOP"));
-    assert!(a.is_possible("TOP"));
-    assert!(!b.is_guaranteed("TOP"));
-    assert!(b.is_possible("TOP"));
+    assert!(!a.is_guaranteed(&SlotId::new("TOP")));
+    assert!(a.is_possible(&SlotId::new("TOP")));
+    assert!(!b.is_guaranteed(&SlotId::new("TOP")));
+    assert!(b.is_possible(&SlotId::new("TOP")));
     assert_eq!(a.bounds_kind(), BoundsKind::ExactPointsWithDirectComparison);
 }
 
@@ -753,8 +753,8 @@ fn goal_first_ranking_with_pending_matches_reports_all_positions_possible() {
         // every team could still finish anywhere.
         assert_eq!((team.best_position(), team.worst_position()), (1, 4));
         assert_eq!(team.bounds_kind(), BoundsKind::Conservative);
-        assert!(!team.is_guaranteed("TOP"));
-        assert!(team.is_possible("TOP"));
+        assert!(!team.is_guaranteed(&SlotId::new("TOP")));
+        assert!(team.is_possible(&SlotId::new("TOP")));
     }
 }
 
@@ -798,7 +798,7 @@ fn completed_teams_use_full_ranking_while_another_group_match_is_pending() {
         (
             team.best_position(),
             team.worst_position(),
-            team.is_guaranteed("SECOND"),
+            team.is_guaranteed(&SlotId::new("SECOND")),
         )
     };
 

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use football_model::{
     Bracket, BracketMatch, BracketMatchId, BracketOutcome, BracketResults, Group, Match,
-    Participant, QualificationRules, Ranking, SharedTeam, SlotAssignments, Team,
+    Participant, QualificationRules, Ranking, SharedTeam, SlotAssignments, SlotId, Team,
 };
 
 fn two_team_group(id: &str, first: &str, second: &str) -> Group {
@@ -37,7 +37,7 @@ fn routes_group_qualifiers_into_a_knockout_bracket() {
     for (group, prefix) in [(&group_a, "A"), (&group_b, "B")] {
         let qualification = rules.qualify_table(group.table(), group.matches());
         for (position, team) in qualification.iter().enumerate() {
-            let slot = format!("{prefix}{}", position + 1);
+            let slot = SlotId::new(format!("{prefix}{}", position + 1));
             if team.is_guaranteed(&slot) {
                 let shared = teams
                     .get(team.team_id())
