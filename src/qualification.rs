@@ -280,27 +280,19 @@ impl QualificationRules {
             .zip(bounds)
             .map(|(row, bounds)| {
                 let position_bounds = bounds.bounds();
-                let range = position_bounds.range();
+                let reached = &bounds.positions;
+                let reached_any = (1..=team_count).any(|position| reached[position]);
 
                 let mut guaranteed = Vec::new();
                 let mut possible = Vec::new();
 
                 for slot in &self.slots {
-                    let slot_possible;
-                    let slot_guaranteed;
-
-                    if let Some(reached) = &bounds.positions {
-                        let reached_any = (1..=team_count).any(|position| reached[position]);
-                        slot_possible = (1..=team_count)
-                            .any(|position| reached[position] && slot.contains(position));
-                        slot_guaranteed = reached_any
-                            && (1..=team_count)
-                                .filter(|&position| reached[position])
-                                .all(|position| slot.contains(position));
-                    } else {
-                        slot_possible = slot.overlaps(&range);
-                        slot_guaranteed = slot.covers(&range);
-                    }
+                    let slot_possible = (1..=team_count)
+                        .any(|position| reached[position] && slot.contains(position));
+                    let slot_guaranteed = reached_any
+                        && (1..=team_count)
+                            .filter(|&position| reached[position])
+                            .all(|position| slot.contains(position));
 
                     if slot_possible && !possible.contains(slot.id()) {
                         possible.push(slot.id().clone());
@@ -503,8 +495,6 @@ impl PositionBounds {
 
             for &row_index in &group {
                 let tracker = &mut trackers[team_indices[table.rows()[row_index].team().id()]];
-                tracker.best = tracker.best.min(first_position);
-                tracker.worst = tracker.worst.max(last_position);
                 for reached in tracker
                     .positions
                     .iter_mut()
@@ -521,14 +511,7 @@ impl PositionBounds {
         trackers
             .into_iter()
             .map(|tracker| {
-                ExactPositionBounds::with_positions(
-                    PositionBounds {
-                        best: tracker.best,
-                        worst: tracker.worst,
-                    },
-                    BoundsKind::ExactRanking,
-                    tracker.positions,
-                )
+                ExactPositionBounds::with_positions(BoundsKind::ExactRanking, tracker.positions)
             })
             .collect()
     }
@@ -547,7 +530,8 @@ impl PositionBounds {
         matches: &[Match],
         criteria: &[Criterion],
     ) -> Option<Vec<ExactPositionBounds>> {
-        let mut index_by_id = HashMap::with_capacity(table.rows().len());
+        let team_count = table.rows().len();
+        let mut index_by_id = HashMap::with_capacity(team_count);
         for (index, row) in table.rows().iter().enumerate() {
             index_by_id.insert(row.team().id(), index);
         }
@@ -572,13 +556,14 @@ impl PositionBounds {
         };
 
         Some(
-            (0..table.rows().len())
+            (0..team_count)
                 .map(|index| {
-                    ExactPositionBounds::new(
+                    ExactPositionBounds::from_range(
                         PositionBounds {
                             best: exact.best[index],
                             worst: exact.worst[index],
                         },
+                        team_count,
                         kind,
                     )
                 })
@@ -647,10 +632,6 @@ impl PositionBounds {
                 .into_iter()
                 .map(|tracker| {
                     ExactPositionBounds::with_positions(
-                        PositionBounds {
-                            best: tracker.best,
-                            worst: tracker.worst,
-                        },
                         BoundsKind::ExactPointsWithDirectComparison,
                         tracker.positions,
                     )
@@ -678,8 +659,6 @@ impl PositionBounds {
 
             for &row_index in group {
                 let tracker = &mut trackers[team_indices[rows[row_index].team().id()]];
-                tracker.best = tracker.best.min(first_position);
-                tracker.worst = tracker.worst.max(last_position);
                 for reached in tracker
                     .positions
                     .iter_mut()
@@ -695,13 +674,14 @@ impl PositionBounds {
     }
 
     fn conservative_all(table: &Table, matches: &[Match]) -> Vec<ExactPositionBounds> {
+        let team_count = table.rows().len();
         table
             .rows()
             .iter()
             .map(|row| {
                 let bounds = Self::calculate(table, matches, row.team().id())
                     .expect("a table row's team is always present in the table");
-                ExactPositionBounds::new(bounds, BoundsKind::Conservative)
+                ExactPositionBounds::from_range(bounds, team_count, BoundsKind::Conservative)
             })
             .collect()
     }
@@ -712,11 +692,12 @@ impl PositionBounds {
             .rows()
             .iter()
             .map(|_| {
-                ExactPositionBounds::new(
+                ExactPositionBounds::from_range(
                     PositionBounds {
                         best: 1,
-                        worst: team_count.max(1),
+                        worst: team_count,
                     },
+                    team_count,
                     BoundsKind::Conservative,
                 )
             })
@@ -814,16 +795,20 @@ pub enum BoundsKind {
     ///
     /// The prefix may include points, wins, away wins and the manual
     /// tie-breaker. Goal criteria and later criteria were treated as
-    /// unresolved.
+    /// unresolved. Intermediate positions between the endpoints are not
+    /// tracked and may not be reachable.
     ExactPoints,
     /// The endpoints are exact for the modelled prefix, including its
     /// direct-comparison (head-to-head) child.
     ///
     /// Goal-based head-to-head criteria are still treated as unresolved while
-    /// matches remain.
+    /// matches remain. Reachable positions are tracked exactly.
     ExactPointsWithDirectComparison,
     /// The endpoints are exact for the full selected ranking because no
     /// matches remain to be played.
+    ///
+    /// Reachable positions are tracked exactly; teams tied on every selected
+    /// criterion can occupy any position in their tie group.
     ExactRanking,
     /// The endpoints are a sound over-approximation.
     ///
@@ -837,30 +822,29 @@ pub enum BoundsKind {
 /// Position bounds together with the model that produced them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExactPositionBounds {
-    bounds: PositionBounds,
-    kind: BoundsKind,
-    /// Exact positions reached for each team, indexed by position (`1..=n`).
+    /// Candidate positions for the team, indexed by ordinal position
+    /// (`1..=n`); index 0 is unused.
     ///
-    /// This is present only for the direct-comparison outcome search, where
-    /// unresolved tie groups make the set of reachable positions non-trivial.
-    positions: Option<Vec<bool>>,
+    /// These are exact reachable positions for [`BoundsKind::ExactRanking`]
+    /// and [`BoundsKind::ExactPointsWithDirectComparison`]. The other kinds
+    /// fill the `best..=worst` range, which is a sound over-approximation.
+    positions: Vec<bool>,
+    kind: BoundsKind,
 }
 
 impl ExactPositionBounds {
-    fn new(bounds: PositionBounds, kind: BoundsKind) -> Self {
-        Self {
-            bounds,
-            kind,
-            positions: None,
+    fn from_range(bounds: PositionBounds, team_count: usize, kind: BoundsKind) -> Self {
+        debug_assert!(bounds.best <= bounds.worst);
+        debug_assert!(bounds.worst <= team_count);
+        let mut positions = vec![false; team_count + 1];
+        for position in bounds.range() {
+            positions[position] = true;
         }
+        Self { positions, kind }
     }
 
-    fn with_positions(bounds: PositionBounds, kind: BoundsKind, positions: Vec<bool>) -> Self {
-        Self {
-            bounds,
-            kind,
-            positions: Some(positions),
-        }
+    fn with_positions(kind: BoundsKind, positions: Vec<bool>) -> Self {
+        Self { positions, kind }
     }
 
     fn with_kind(mut self, kind: BoundsKind) -> Self {
@@ -868,9 +852,19 @@ impl ExactPositionBounds {
         self
     }
 
-    /// The position bounds.
+    /// The outer endpoints of the candidate positions.
     pub(crate) fn bounds(&self) -> PositionBounds {
-        self.bounds
+        let best = self
+            .positions
+            .iter()
+            .position(|&reached| reached)
+            .expect("every team has at least one candidate position");
+        let worst = self
+            .positions
+            .iter()
+            .rposition(|&reached| reached)
+            .expect("every team has at least one candidate position");
+        PositionBounds { best, worst }
     }
 
     /// How the bounds were obtained.
@@ -937,11 +931,12 @@ impl TeamQualification {
 
     /// Slots that a reachable final position belongs to.
     ///
-    /// Without per-position data this is an upper bound derived from the
-    /// position bounds: a slot can appear here even if no remaining-results
-    /// outcome reaches it. A slot that is absent is definitely unreachable. The
-    /// direct-comparison search records the exact positions reachable under
-    /// the modelled ranking.
+    /// For [`BoundsKind::ExactRanking`] and
+    /// [`BoundsKind::ExactPointsWithDirectComparison`] this is exact. For
+    /// [`BoundsKind::ExactPoints`] and [`BoundsKind::Conservative`] only the
+    /// position range is known, so this is an upper bound: a slot can appear
+    /// here even if no remaining-results outcome reaches it. A slot that is
+    /// absent is definitely unreachable.
     pub fn possible(&self) -> &[SlotId] {
         &self.possible
     }
@@ -1582,16 +1577,12 @@ fn remaining_matches(matches: &[Match], team_id: &str) -> u32 {
 }
 
 struct PositionTracker {
-    best: usize,
-    worst: usize,
     positions: Vec<bool>,
 }
 
 impl PositionTracker {
     fn new(team_count: usize) -> Self {
         Self {
-            best: usize::MAX,
-            worst: 0,
             positions: vec![false; team_count + 1],
         }
     }
