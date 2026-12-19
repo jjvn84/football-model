@@ -33,6 +33,26 @@ struct Edge {
     away: usize,
 }
 
+/// The three possible results of a remaining fixture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchOutcome {
+    HomeWin,
+    Draw,
+    AwayWin,
+}
+
+impl MatchOutcome {
+    const ALL: [Self; 3] = [Self::HomeWin, Self::Draw, Self::AwayWin];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::HomeWin => 0,
+            Self::Draw => 1,
+            Self::AwayWin => 2,
+        }
+    }
+}
+
 const MAX_SCORE_COMPONENTS: usize = 8;
 
 /// A lexicographic score over the modelled ranking criteria.
@@ -128,24 +148,14 @@ impl ScoreSpec {
         score
     }
 
-    fn extra(&self, edge: Edge, outcome: usize, vertex: usize) -> Score {
-        let (home_points, away_points) = match outcome {
-            0 => (3, 0),
-            1 => (1, 1),
-            2 => (0, 3),
-            _ => unreachable!("a match has exactly three outcomes"),
-        };
-
+    fn extra(&self, edge: Edge, outcome: MatchOutcome, vertex: usize) -> Score {
         let is_home = edge.home == vertex;
-        let points = if is_home { home_points } else { away_points };
-        let won = match outcome {
-            0 if is_home => 1,
-            2 if !is_home => 1,
-            _ => 0,
-        };
-        let away_win = match outcome {
-            2 if !is_home => 1,
-            _ => 0,
+        let (points, won, away_win) = match (outcome, is_home) {
+            (MatchOutcome::HomeWin, true) => (3, 1, 0),
+            (MatchOutcome::HomeWin, false) => (0, 0, 0),
+            (MatchOutcome::Draw, _) => (1, 0, 0),
+            (MatchOutcome::AwayWin, true) => (0, 0, 0),
+            (MatchOutcome::AwayWin, false) => (3, 1, 1),
         };
 
         let mut score = Score::new(self.criteria.len());
@@ -274,9 +284,13 @@ pub fn worst_positions(
             let mut allowed = vec![[true; 3]; edges.len()];
             for &edge_id in &adjacency[team] {
                 let edge = edges[edge_id];
-                let losing_outcome = if edge.home == team { 2 } else { 0 };
+                let losing_outcome = if edge.home == team {
+                    MatchOutcome::AwayWin
+                } else {
+                    MatchOutcome::HomeWin
+                };
                 allowed[edge_id] = [false; 3];
-                allowed[edge_id][losing_outcome] = true;
+                allowed[edge_id][losing_outcome.index()] = true;
             }
 
             dp_component(
@@ -374,9 +388,13 @@ pub fn best_positions(
             let mut allowed = vec![[true; 3]; edges.len()];
             for &edge_id in &adjacency[team] {
                 let edge = edges[edge_id];
-                let winning_outcome = if edge.home == team { 0 } else { 2 };
+                let winning_outcome = if edge.home == team {
+                    MatchOutcome::HomeWin
+                } else {
+                    MatchOutcome::AwayWin
+                };
                 allowed[edge_id] = [false; 3];
-                allowed[edge_id][winning_outcome] = true;
+                allowed[edge_id][winning_outcome.index()] = true;
             }
 
             rivals
@@ -452,7 +470,11 @@ fn max_score(
     let mut score = initial;
     for &edge_id in &adjacency[vertex] {
         let edge = edges[edge_id];
-        let winning_outcome = if edge.home == vertex { 0 } else { 2 };
+        let winning_outcome = if edge.home == vertex {
+            MatchOutcome::HomeWin
+        } else {
+            MatchOutcome::AwayWin
+        };
         score = score + spec.extra(edge, winning_outcome, vertex);
     }
     score
@@ -601,8 +623,7 @@ fn other_endpoint(edge: Edge, vertex: usize) -> usize {
 /// A vertex excluded from the count whose incident edges have fixed outcomes.
 struct FixedOutcomes<'a> {
     skip: usize,
-    /// `allowed[edge][outcome]` is true when that outcome is permitted;
-    /// outcome 0 is a home win, 1 a draw, and 2 an away win.
+    /// `allowed[edge][outcome.index()]` is true when that outcome is permitted.
     allowed: &'a [[bool; 3]],
 }
 
@@ -634,9 +655,9 @@ fn dp_component(
         if qualifies { 1 } else { 0 }
     };
 
-    let is_allowed = |edge_id: usize, outcome: usize| -> bool {
+    let is_allowed = |edge_id: usize, outcome: MatchOutcome| -> bool {
         match &fixed {
-            Some(fixed) => fixed.allowed[edge_id][outcome],
+            Some(fixed) => fixed.allowed[edge_id][outcome.index()],
             None => true,
         }
     };
@@ -647,7 +668,7 @@ fn dp_component(
         let mut best = NEGATIVE;
 
         // Fix the closing edge, then treat the rest as a path.
-        for last in 0..3 {
+        for last in MatchOutcome::ALL {
             if !is_allowed(wrap, last) {
                 continue;
             }
@@ -656,13 +677,13 @@ fn dp_component(
             let first_edge = component.edges[0];
             let mut dp = [NEGATIVE; 3];
 
-            for (outcome, slot) in dp.iter_mut().enumerate() {
+            for outcome in MatchOutcome::ALL {
                 if !is_allowed(first_edge, outcome) {
                     continue;
                 }
                 let extra = spec.extra(edges[wrap], last, first_vertex)
                     + spec.extra(edges[first_edge], outcome, first_vertex);
-                *slot = qualifies(first_vertex, extra);
+                dp[outcome.index()] = qualifies(first_vertex, extra);
             }
 
             for index in 1..count - 1 {
@@ -671,11 +692,13 @@ fn dp_component(
                 let previous = component.edges[index - 1];
                 let mut next = [NEGATIVE; 3];
 
-                for (outcome, slot) in next.iter_mut().enumerate() {
+                for outcome in MatchOutcome::ALL {
                     if !is_allowed(edge, outcome) {
                         continue;
                     }
-                    for (previous_outcome, &previous_value) in dp.iter().enumerate() {
+                    let slot = &mut next[outcome.index()];
+                    for previous_outcome in MatchOutcome::ALL {
+                        let previous_value = dp[previous_outcome.index()];
                         if previous_value == NEGATIVE {
                             continue;
                         }
@@ -692,7 +715,8 @@ fn dp_component(
             let last_vertex = component.order[count - 1];
             let previous = component.edges[count - 2];
 
-            for (previous_outcome, &previous_value) in dp.iter().enumerate() {
+            for previous_outcome in MatchOutcome::ALL {
+                let previous_value = dp[previous_outcome.index()];
                 if previous_value == NEGATIVE {
                     continue;
                 }
@@ -716,11 +740,11 @@ fn dp_component(
     let first_edge = component.edges[0];
     let mut dp = [NEGATIVE; 3];
 
-    for (outcome, slot) in dp.iter_mut().enumerate() {
+    for outcome in MatchOutcome::ALL {
         if !is_allowed(first_edge, outcome) {
             continue;
         }
-        *slot = qualifies(
+        dp[outcome.index()] = qualifies(
             first_vertex,
             spec.extra(edges[first_edge], outcome, first_vertex),
         );
@@ -732,11 +756,13 @@ fn dp_component(
         let previous = component.edges[index - 1];
         let mut next = [NEGATIVE; 3];
 
-        for (outcome, slot) in next.iter_mut().enumerate() {
+        for outcome in MatchOutcome::ALL {
             if !is_allowed(edge, outcome) {
                 continue;
             }
-            for (previous_outcome, &previous_value) in dp.iter().enumerate() {
+            let slot = &mut next[outcome.index()];
+            for previous_outcome in MatchOutcome::ALL {
+                let previous_value = dp[previous_outcome.index()];
                 if previous_value == NEGATIVE {
                     continue;
                 }
@@ -754,7 +780,8 @@ fn dp_component(
     let last_edge = component.edges[edge_count - 1];
     let mut best = NEGATIVE;
 
-    for (previous_outcome, &previous_value) in dp.iter().enumerate() {
+    for previous_outcome in MatchOutcome::ALL {
+        let previous_value = dp[previous_outcome.index()];
         if previous_value == NEGATIVE {
             continue;
         }
@@ -819,27 +846,26 @@ mod tests {
             let mut valid = true;
 
             for &(home, away) in remaining {
-                let outcome = value % 3;
+                let outcome = MatchOutcome::ALL[value % 3];
                 value /= 3;
 
                 // The target team has to lose every one of its matches.
-                if home == team && outcome != 2 {
+                if home == team && outcome != MatchOutcome::AwayWin {
                     valid = false;
                     break;
                 }
-                if away == team && outcome != 0 {
+                if away == team && outcome != MatchOutcome::HomeWin {
                     valid = false;
                     break;
                 }
 
                 match outcome {
-                    0 => final_points[home] += 3,
-                    1 => {
+                    MatchOutcome::HomeWin => final_points[home] += 3,
+                    MatchOutcome::Draw => {
                         final_points[home] += 1;
                         final_points[away] += 1;
                     }
-                    2 => final_points[away] += 3,
-                    _ => unreachable!(),
+                    MatchOutcome::AwayWin => final_points[away] += 3,
                 }
             }
 
@@ -927,27 +953,26 @@ mod tests {
             let mut valid = true;
 
             for &(home, away) in remaining {
-                let outcome = value % 3;
+                let outcome = MatchOutcome::ALL[value % 3];
                 value /= 3;
 
                 // The target team has to win every one of its matches.
-                if home == team && outcome != 0 {
+                if home == team && outcome != MatchOutcome::HomeWin {
                     valid = false;
                     break;
                 }
-                if away == team && outcome != 2 {
+                if away == team && outcome != MatchOutcome::AwayWin {
                     valid = false;
                     break;
                 }
 
                 match outcome {
-                    0 => final_points[home] += 3,
-                    1 => {
+                    MatchOutcome::HomeWin => final_points[home] += 3,
+                    MatchOutcome::Draw => {
                         final_points[home] += 1;
                         final_points[away] += 1;
                     }
-                    2 => final_points[away] += 3,
-                    _ => unreachable!(),
+                    MatchOutcome::AwayWin => final_points[away] += 3,
                 }
             }
 
@@ -1051,14 +1076,14 @@ mod tests {
             let mut valid = true;
 
             for &(home, away) in remaining {
-                let outcome = value % 3;
+                let outcome = MatchOutcome::ALL[value % 3];
                 value /= 3;
 
-                if home == team && outcome != 2 {
+                if home == team && outcome != MatchOutcome::AwayWin {
                     valid = false;
                     break;
                 }
-                if away == team && outcome != 0 {
+                if away == team && outcome != MatchOutcome::HomeWin {
                     valid = false;
                     break;
                 }
@@ -1097,14 +1122,14 @@ mod tests {
             let mut valid = true;
 
             for &(home, away) in remaining {
-                let outcome = value % 3;
+                let outcome = MatchOutcome::ALL[value % 3];
                 value /= 3;
 
-                if home == team && outcome != 0 {
+                if home == team && outcome != MatchOutcome::HomeWin {
                     valid = false;
                     break;
                 }
-                if away == team && outcome != 2 {
+                if away == team && outcome != MatchOutcome::AwayWin {
                     valid = false;
                     break;
                 }
