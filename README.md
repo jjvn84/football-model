@@ -249,11 +249,11 @@ fixtures jointly, so two rivals cannot both take three points from the same
 match. On path/cycle fixture graphs the endpoints are exact; irregular
 components fall back to the conservative count. With a direct-comparison child,
 the remaining win/draw/loss outcomes are enumerated so the child can be applied
-to the correct tie groups. A tie group whose teams have all completed their
-matches is refined with the full selected ranking even if another match in the
-table is still pending. If that search is too large, the child is treated as
-unresolved and the result is reported as `Conservative`. The calculation never
-fails.
+to the correct tie groups; during that enumeration, a tie group whose teams
+have all completed their matches is refined with the full selected ranking even
+if another match in the table is still pending. If that search is too large,
+the child is treated as unresolved and the result is reported as `Conservative`.
+The calculation never fails.
 
 For tournaments with best third-placed teams, `BestThirdRules` provides the
 corresponding group-spanning status:
@@ -270,13 +270,13 @@ let status = rules.status(&tables, "A3", &ranking);
 `status` uses each table's selected ranking for group positions and the
 supplied ranking to compare third-placed teams across groups. Completed groups
 use their final goal statistics, while groups with pending matches use the
-points-only prefix and win/draw/loss outcomes, enumerating outcomes when direct
-comparison needs the actual tie groups and falling back conservatively when the
-search is too large. A tie group whose teams have all completed their matches
-is refined with the full selected ranking even if another match in the group is
-pending. Third-placed teams are compared with the full ranking when their goal
-statistics are final, and with goal criteria unresolved while they have pending
-matches. The result is sound and infallible.
+points-only prefix and enumerate win/draw/loss outcomes, falling back
+conservatively when the search is too large. A tie group whose teams have all
+completed their matches is refined with the full selected ranking even if
+another match in the group is pending. Third-placed teams are compared with the
+full ranking when their goal statistics are final, and with goal criteria
+unresolved while they have pending matches. Head-to-head children are ignored
+when comparing teams from different groups. The result is sound and infallible.
 
 ## Knockout brackets
 

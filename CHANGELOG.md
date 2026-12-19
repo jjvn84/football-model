@@ -20,27 +20,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `QualificationRules::qualify_table` and `QualificationRules::render_table`
+  now take `matches: &[Match]` alongside the table.
 - `QualificationRules::qualify_table` now follows the table's selected ranking.
   Completed tables use the full ranking with their recorded goal statistics.
   While matches remain, it models the points-only prefix in its original order
   and truncates at the first goal criterion, so an unmodelled criterion is never
-  skipped; direct comparison is applied by enumerating remaining win/draw/loss
-  outcomes when the ranking uses it. A tie group whose teams have all completed
-  their matches is refined with the full selected ranking even if another match
-  in the table is still pending.
-- `BestThirdRules::status` now uses each table's selected ranking for group
-  positions and the supplied ranking for comparing third-placed teams across
-  groups. Completed tables and tie groups whose teams have all played their
-  matches use the full ranking; pending matches never speculate about goal
-  margins.
-- Qualification and elimination use only match outcomes (points or
-  win/draw/loss), never exact goal counts.
+  skipped. When the ranking uses direct comparison, win/draw/loss outcomes are
+  enumerated; during that enumeration, a tie group whose teams have all
+  completed their matches is refined with the full selected ranking even if
+  another match in the table is still pending.
+- `BestThirdRules::status` now takes `(table, matches)` pairs and a `Ranking`,
+  using each table's selected ranking for group positions and the supplied
+  ranking for comparing third-placed teams across groups. Completed tables and
+  tie groups whose teams have all played their matches use the full ranking;
+  pending matches never speculate about goal margins.
 - `BoundsKind` is `#[non_exhaustive]` so new variants can be added without a
   breaking change.
 - `TeamQualification::is_guaranteed` and `is_possible` now take `&SlotId`
   instead of `&str`.
-- `PositionBounds` is now a plain value type; `PositionBounds::calculate` was
-  removed. Use `QualificationRules::qualify_table` (or
+- `PositionBounds` is now a plain value type; `PositionBounds::calculate` is no
+  longer public. Use `QualificationRules::qualify_table` (or
   `BestThirdRules::status`) and `TeamQualification::bounds` /
   `bounds_kind`.
 - Excluded the GitHub Actions workflow from the published crate package.
@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Group::qualify_exact`, and the `BestThirdRules` exact search methods
   (`status_exact`, `status_exact_with_ranking`,
   `status_in_groups_exact`, `status_in_groups_exact_with_ranking`).
+- `QualificationStatus`; derive an outcome from `TeamQualification`'s
+  `guaranteed` / `possible` slots and `BestThirdRules::status` instead.
 
 ### Documentation
 

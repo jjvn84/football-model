@@ -22,10 +22,10 @@
 //! Without a head-to-head child, a dynamic program computes the endpoints on
 //! the path/cycle fixture graphs that occur in a league phase. With a
 //! direct-comparison child, the remaining win/draw/loss outcomes are enumerated
-//! so that the child can be applied to the correct tie groups. Ties that the
-//! modelled criteria cannot break are treated adversarially, except that a tie
-//! group whose teams have all completed their matches is refined with the full
-//! selected ranking.
+//! so that the child can be applied to the correct tie groups; during that
+//! enumeration, a tie group whose teams have all completed their matches is
+//! refined with the full selected ranking. Other ties that the modelled
+//! criteria cannot break are treated adversarially.
 //!
 //! Guarantees are sound: this never claims that a team is assured when it is
 //! not. While matches remain, a pending goal difference or goal-based
@@ -263,25 +263,18 @@ impl QualificationRules {
     /// The table should already be refreshed; use [`Table::qualify`] or
     /// [`Group::qualify`] to refresh it automatically.
     pub fn qualify_table(&self, table: &Table, matches: &[Match]) -> Vec<TeamQualification> {
-        let bounds = PositionBounds::calculate_all_points(table, matches);
-        self.qualify_table_with_bounds(table, &bounds)
-    }
-
-    fn qualify_table_with_bounds(
-        &self,
-        table: &Table,
-        bounds: &[ExactPositionBounds],
-    ) -> Vec<TeamQualification> {
+        let bounds = PositionAnalysis::new(table, matches).calculate_all_points(table.ranking());
         let team_count = table.rows().len();
 
         table
             .rows()
             .iter()
-            .zip(bounds)
-            .map(|(row, bounds)| {
-                let position_bounds = bounds.bounds();
-                let reached = &bounds.positions;
-                let reached_any = (1..=team_count).any(|position| reached[position]);
+            .zip(&bounds)
+            .map(|(row, candidate)| {
+                // `bounds()` guarantees at least one reached position, so the
+                // filtered `all` below is never vacuously true.
+                let position_bounds = candidate.bounds();
+                let reached = &candidate.positions;
 
                 let mut guaranteed = Vec::new();
                 let mut possible = Vec::new();
@@ -289,10 +282,9 @@ impl QualificationRules {
                 for slot in &self.slots {
                     let slot_possible = (1..=team_count)
                         .any(|position| reached[position] && slot.contains(position));
-                    let slot_guaranteed = reached_any
-                        && (1..=team_count)
-                            .filter(|&position| reached[position])
-                            .all(|position| slot.contains(position));
+                    let slot_guaranteed = (1..=team_count)
+                        .filter(|&position| reached[position])
+                        .all(|position| slot.contains(position));
 
                     if slot_possible && !possible.contains(slot.id()) {
                         possible.push(slot.id().clone());
@@ -306,7 +298,7 @@ impl QualificationRules {
                     team_id: row.team().id().to_owned(),
                     position: row.position(),
                     bounds: position_bounds,
-                    bounds_kind: bounds.kind(),
+                    bounds_kind: candidate.kind(),
                     guaranteed,
                     possible,
                 }
@@ -403,306 +395,6 @@ impl PositionBounds {
     pub fn range(&self) -> RangeInclusive<usize> {
         self.best..=self.worst
     }
-
-    /// Calculates position bounds for every team in `table`.
-    ///
-    /// Completed tables use the full selected ranking because no pending
-    /// result can change their existing goal statistics. While matches remain,
-    /// the modelled prefix is the part of the ranking that can be decided from
-    /// win/draw/loss outcomes: points, wins, away wins and the manual
-    /// tie-breaker. The prefix stops at the first goal criterion; later criteria
-    /// are treated as unresolved while matches remain.
-    ///
-    /// Without a direct-comparison child, a dynamic program computes the
-    /// endpoints over the modelled prefix, accounting for the fact that rivals
-    /// play each other. With a direct-comparison child, the remaining
-    /// win/draw/loss outcomes are enumerated so that the child can be applied to
-    /// the correct tie groups. Both paths treat ties that the modelled prefix
-    /// cannot break adversarially.
-    ///
-    /// The returned vector is in the same order as [`Table::rows`]. Bounds are
-    /// marked [`BoundsKind::Conservative`] when the fixture graph is too
-    /// irregular for the dynamic program, when a fixture references a team
-    /// outside the table, or when the direct-comparison search would exceed its
-    /// internal limit. When matches remain and even the first ranking criterion
-    /// needs goals, every position is reported as possible.
-    pub(crate) fn calculate_all_points(
-        table: &Table,
-        matches: &[Match],
-    ) -> Vec<ExactPositionBounds> {
-        Self::calculate_all_points_with_ranking(table, matches, table.ranking())
-    }
-
-    fn calculate_all_points_with_ranking(
-        table: &Table,
-        matches: &[Match],
-        ranking: &Ranking,
-    ) -> Vec<ExactPositionBounds> {
-        if !table_has_remaining_matches(table, matches) {
-            return Self::completed_ranking_bounds(table, matches, ranking);
-        }
-
-        let Some(projected) = ranking.points_only_projection() else {
-            return Self::all_positions_possible(table);
-        };
-
-        if projected.uses_direct_comparison() {
-            if let Some(bounds) =
-                Self::direct_comparison_bounds(table, matches, &projected, ranking)
-            {
-                return bounds;
-            }
-
-            // The direct-comparison search is too large. Drop the child and
-            // everything after it, then use the analytical fallback. The result
-            // stays sound because the unresolved head-to-head ties are treated
-            // as positions that could go either way.
-            let fallback = projected.without_direct_comparison();
-            return Self::linear_bounds(table, matches, &fallback)
-                .map(|bounds| {
-                    bounds
-                        .into_iter()
-                        .map(|bound| bound.with_kind(BoundsKind::Conservative))
-                        .collect()
-                })
-                .unwrap_or_else(|| Self::conservative_all(table, matches));
-        }
-
-        Self::linear_bounds(table, matches, &projected)
-            .unwrap_or_else(|| Self::conservative_all(table, matches))
-    }
-
-    /// Exact position bounds from a completed table using all ranking criteria.
-    fn completed_ranking_bounds(
-        table: &Table,
-        matches: &[Match],
-        ranking: &Ranking,
-    ) -> Vec<ExactPositionBounds> {
-        let team_count = table.rows().len();
-        let team_indices: HashMap<String, usize> = table
-            .rows()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.team().id().to_owned(), index))
-            .collect();
-        let mut trackers: Vec<PositionTracker> = (0..team_count)
-            .map(|_| PositionTracker::new(team_count))
-            .collect();
-        let mut first_position = 1;
-
-        for group in tie_groups_by_ranking(ranking, table, matches) {
-            let last_position = first_position + group.len() - 1;
-
-            for &row_index in &group {
-                let tracker = &mut trackers[team_indices[table.rows()[row_index].team().id()]];
-                for reached in tracker
-                    .positions
-                    .iter_mut()
-                    .take(last_position + 1)
-                    .skip(first_position)
-                {
-                    *reached = true;
-                }
-            }
-
-            first_position = last_position + 1;
-        }
-
-        trackers
-            .into_iter()
-            .map(|tracker| {
-                ExactPositionBounds::with_positions(BoundsKind::ExactRanking, tracker.positions)
-            })
-            .collect()
-    }
-
-    fn linear_bounds(
-        table: &Table,
-        matches: &[Match],
-        ranking: &Ranking,
-    ) -> Option<Vec<ExactPositionBounds>> {
-        let criteria = ranking.linear_criteria()?;
-        Self::exact_points_for(table, matches, &criteria)
-    }
-
-    fn exact_points_for(
-        table: &Table,
-        matches: &[Match],
-        criteria: &[Criterion],
-    ) -> Option<Vec<ExactPositionBounds>> {
-        let team_count = table.rows().len();
-        let mut index_by_id = HashMap::with_capacity(team_count);
-        for (index, row) in table.rows().iter().enumerate() {
-            index_by_id.insert(row.team().id(), index);
-        }
-
-        let spec = ScoreSpec::new(criteria.to_vec());
-        let scores: Vec<_> = table.rows().iter().map(|row| spec.initial(row)).collect();
-
-        let mut remaining = Vec::new();
-        for fixture in matches {
-            if fixture.score().is_none() {
-                let home = *index_by_id.get(fixture.home_team().id())?;
-                let away = *index_by_id.get(fixture.away_team().id())?;
-                remaining.push((home, away));
-            }
-        }
-
-        let exact = exact_points::position_bounds(&scores, &remaining, &spec);
-        let kind = if exact.exact {
-            BoundsKind::ExactPoints
-        } else {
-            BoundsKind::Conservative
-        };
-
-        Some(
-            (0..team_count)
-                .map(|index| {
-                    ExactPositionBounds::from_range(
-                        PositionBounds {
-                            best: exact.best[index],
-                            worst: exact.worst[index],
-                        },
-                        team_count,
-                        kind,
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    /// Enumerates win/draw/loss outcomes so a direct-comparison child can be
-    /// applied to the correct tie groups.
-    ///
-    /// Returns [`None`] when the search would exceed the internal limit or when
-    /// a remaining fixture references a team outside the table. The caller then
-    /// falls back to the analytical points-only calculation and reports a
-    /// conservative result.
-    fn direct_comparison_bounds(
-        table: &Table,
-        matches: &[Match],
-        ranking: &Ranking,
-        full_ranking: &Ranking,
-    ) -> Option<Vec<ExactPositionBounds>> {
-        let (remaining, scenarios) = scenario_plan(table, matches)?;
-        let teams_with_remaining = teams_with_remaining(matches, &remaining);
-
-        let team_count = table.rows().len();
-        let team_indices: HashMap<String, usize> = table
-            .rows()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| (row.team().id().to_owned(), index))
-            .collect();
-
-        let mut trackers: Vec<PositionTracker> = (0..team_count)
-            .map(|_| PositionTracker::new(team_count))
-            .collect();
-
-        let mut simulation = table.clone();
-        let mut simulated_matches = matches.to_vec();
-
-        for scenario in 0..scenarios {
-            let mut value = scenario;
-
-            for &match_index in &remaining {
-                let outcome = (value % 3) as usize;
-                value /= 3;
-                apply_outcome(&mut simulated_matches, match_index, outcome);
-            }
-
-            simulation.refresh(&simulated_matches);
-            let groups = tie_groups_by_ranking(ranking, &simulation, &simulated_matches);
-            let groups = if ranking == full_ranking {
-                groups
-            } else {
-                refine_complete_tie_groups(
-                    full_ranking,
-                    &simulation,
-                    &simulated_matches,
-                    groups,
-                    &teams_with_remaining,
-                )
-            };
-            Self::track_positions(&groups, &simulation, &team_indices, &mut trackers);
-        }
-
-        Some(
-            trackers
-                .into_iter()
-                .map(|tracker| {
-                    ExactPositionBounds::with_positions(
-                        BoundsKind::ExactPointsWithDirectComparison,
-                        tracker.positions,
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    /// Records every position in each unresolved tie group.
-    ///
-    /// A team tied at rank `r` in a group of `k` teams can finish anywhere from
-    /// `r` to `r + k - 1`. Using [`TableRow::position`] instead would silently
-    /// break the tie by team ID and could claim a guarantee that is not real.
-    fn track_positions(
-        groups: &[Vec<usize>],
-        table: &Table,
-        team_indices: &HashMap<String, usize>,
-        trackers: &mut [PositionTracker],
-    ) {
-        let rows = table.rows();
-        let mut first_position = 1;
-
-        for group in groups {
-            let last_position = first_position + group.len() - 1;
-
-            for &row_index in group {
-                let tracker = &mut trackers[team_indices[rows[row_index].team().id()]];
-                for reached in tracker
-                    .positions
-                    .iter_mut()
-                    .take(last_position + 1)
-                    .skip(first_position)
-                {
-                    *reached = true;
-                }
-            }
-
-            first_position = last_position + 1;
-        }
-    }
-
-    fn conservative_all(table: &Table, matches: &[Match]) -> Vec<ExactPositionBounds> {
-        let team_count = table.rows().len();
-        table
-            .rows()
-            .iter()
-            .map(|row| {
-                let bounds = Self::calculate(table, matches, row.team().id())
-                    .expect("a table row's team is always present in the table");
-                ExactPositionBounds::from_range(bounds, team_count, BoundsKind::Conservative)
-            })
-            .collect()
-    }
-
-    fn all_positions_possible(table: &Table) -> Vec<ExactPositionBounds> {
-        let team_count = table.rows().len();
-        table
-            .rows()
-            .iter()
-            .map(|_| {
-                ExactPositionBounds::from_range(
-                    PositionBounds {
-                        best: 1,
-                        worst: team_count,
-                    },
-                    team_count,
-                    BoundsKind::Conservative,
-                )
-            })
-            .collect()
-    }
 }
 
 /// Whether any unplayed fixture involves a team in `table`.
@@ -724,14 +416,13 @@ fn scenario_plan(table: &Table, matches: &[Match]) -> Option<(Vec<usize>, u128)>
     let mut remaining = Vec::new();
 
     for (index, fixture) in matches.iter().enumerate() {
-        if fixture.score().is_none() {
-            if !known.contains(fixture.home_team().id())
-                || !known.contains(fixture.away_team().id())
-            {
-                return None;
-            }
-            remaining.push(index);
+        if fixture.score().is_some() {
+            continue;
         }
+        if !known.contains(fixture.home_team().id()) || !known.contains(fixture.away_team().id()) {
+            return None;
+        }
+        remaining.push(index);
     }
 
     let exponent = u32::try_from(remaining.len()).ok()?;
@@ -819,9 +510,10 @@ pub enum BoundsKind {
     Conservative,
 }
 
-/// Position bounds together with the model that produced them.
+/// Candidate positions and bounds for one team, together with the model that
+/// produced them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ExactPositionBounds {
+pub(crate) struct PositionCandidates {
     /// Candidate positions for the team, indexed by ordinal position
     /// (`1..=n`); index 0 is unused.
     ///
@@ -832,7 +524,7 @@ pub(crate) struct ExactPositionBounds {
     kind: BoundsKind,
 }
 
-impl ExactPositionBounds {
+impl PositionCandidates {
     fn from_range(bounds: PositionBounds, team_count: usize, kind: BoundsKind) -> Self {
         debug_assert!(bounds.best <= bounds.worst);
         debug_assert!(bounds.worst <= team_count);
@@ -870,6 +562,294 @@ impl ExactPositionBounds {
     /// How the bounds were obtained.
     pub(crate) fn kind(&self) -> BoundsKind {
         self.kind
+    }
+}
+
+/// Shared inputs and precomputed indices for position analysis.
+struct PositionAnalysis<'a> {
+    table: &'a Table,
+    matches: &'a [Match],
+    team_count: usize,
+    team_indices: HashMap<&'a str, usize>,
+}
+
+impl<'a> PositionAnalysis<'a> {
+    fn new(table: &'a Table, matches: &'a [Match]) -> Self {
+        let team_indices = table
+            .rows()
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.team().id(), index))
+            .collect();
+        Self {
+            table,
+            matches,
+            team_count: table.rows().len(),
+            team_indices,
+        }
+    }
+
+    /// Calculates position bounds for every team in `table`.
+    ///
+    /// Completed tables use the full selected ranking because no pending
+    /// result can change their existing goal statistics. While matches remain,
+    /// the modelled prefix is the part of the ranking that can be decided from
+    /// win/draw/loss outcomes: points, wins, away wins and the manual
+    /// tie-breaker. The prefix stops at the first goal criterion; later criteria
+    /// are treated as unresolved while matches remain.
+    ///
+    /// Without a direct-comparison child, a dynamic program computes the
+    /// endpoints over the modelled prefix, accounting for the fact that rivals
+    /// play each other. With a direct-comparison child, the remaining
+    /// win/draw/loss outcomes are enumerated so that the child can be applied to
+    /// the correct tie groups. Both paths treat ties that the modelled prefix
+    /// cannot break adversarially.
+    ///
+    /// The returned vector is in the same order as [`Table::rows`]. Bounds are
+    /// marked [`BoundsKind::Conservative`] when the fixture graph is too
+    /// irregular for the dynamic program, when a fixture references a team
+    /// outside the table, or when the direct-comparison search would exceed its
+    /// internal limit. When matches remain and even the first ranking criterion
+    /// needs goals, every position is reported as possible.
+    fn calculate_all_points(&self, ranking: &Ranking) -> Vec<PositionCandidates> {
+        if !table_has_remaining_matches(self.table, self.matches) {
+            return self.completed_ranking_bounds(ranking);
+        }
+
+        let Some(projected) = ranking.points_only_projection() else {
+            return self.all_positions_possible();
+        };
+
+        if projected.uses_direct_comparison() {
+            if let Some(bounds) = self.direct_comparison_bounds(&projected, ranking) {
+                return bounds;
+            }
+
+            // If the direct-comparison search is too large, drop the child and
+            // everything after it, then use the analytical fallback. The result
+            // stays sound because the unresolved head-to-head ties are treated
+            // as positions that could go either way.
+            let fallback = projected.without_direct_comparison();
+            return self
+                .linear_bounds(&fallback)
+                .map(|bounds| {
+                    bounds
+                        .into_iter()
+                        .map(|bound| bound.with_kind(BoundsKind::Conservative))
+                        .collect()
+                })
+                .unwrap_or_else(|| self.conservative_all());
+        }
+
+        self.linear_bounds(&projected)
+            .unwrap_or_else(|| self.conservative_all())
+    }
+
+    /// Exact position bounds from a completed table using all ranking criteria.
+    fn completed_ranking_bounds(&self, ranking: &Ranking) -> Vec<PositionCandidates> {
+        let mut reachable = vec![vec![false; self.team_count + 1]; self.team_count];
+        let mut first_position = 1;
+
+        for group in tie_groups_by_ranking(ranking, self.table, self.matches) {
+            let last_position = first_position + group.len() - 1;
+
+            for &row_index in &group {
+                let positions =
+                    &mut reachable[self.team_indices[self.table.rows()[row_index].team().id()]];
+                for reached in positions
+                    .iter_mut()
+                    .take(last_position + 1)
+                    .skip(first_position)
+                {
+                    *reached = true;
+                }
+            }
+
+            first_position = last_position + 1;
+        }
+
+        reachable
+            .into_iter()
+            .map(|positions| {
+                PositionCandidates::with_positions(BoundsKind::ExactRanking, positions)
+            })
+            .collect()
+    }
+
+    /// Exact points-only bounds, or [`None`] when the ranking is not linear or
+    /// a remaining fixture references a team outside the table.
+    fn linear_bounds(&self, ranking: &Ranking) -> Option<Vec<PositionCandidates>> {
+        let criteria = ranking.linear_criteria()?;
+        let spec = ScoreSpec::new(criteria);
+        let scores: Vec<_> = self
+            .table
+            .rows()
+            .iter()
+            .map(|row| spec.initial(row))
+            .collect();
+
+        let mut remaining = Vec::new();
+        for fixture in self.matches {
+            if fixture.score().is_none() {
+                let home = *self.team_indices.get(fixture.home_team().id())?;
+                let away = *self.team_indices.get(fixture.away_team().id())?;
+                remaining.push((home, away));
+            }
+        }
+
+        let exact = exact_points::position_bounds(&scores, &remaining, &spec);
+        let kind = if exact.exact {
+            BoundsKind::ExactPoints
+        } else {
+            BoundsKind::Conservative
+        };
+
+        Some(
+            (0..self.team_count)
+                .map(|index| {
+                    PositionCandidates::from_range(
+                        PositionBounds {
+                            best: exact.best[index],
+                            worst: exact.worst[index],
+                        },
+                        self.team_count,
+                        kind,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Runs every win/draw/loss outcome and passes the refreshed table,
+    /// refined tie groups, and teams with remaining fixtures to `visit`.
+    ///
+    /// Returns [`None`] when the search would exceed the internal limit or when
+    /// a remaining fixture references a team outside the table.
+    fn for_each_outcome(
+        &self,
+        ranking: &Ranking,
+        full_ranking: &Ranking,
+        mut visit: impl FnMut(&Table, &[Vec<usize>], &HashSet<String>),
+    ) -> Option<()> {
+        let (remaining, scenarios) = scenario_plan(self.table, self.matches)?;
+        let teams_with_remaining = teams_with_remaining(self.matches, &remaining);
+
+        let mut simulation = self.table.clone();
+        let mut simulated_matches = self.matches.to_vec();
+
+        for scenario in 0..scenarios {
+            let mut value = scenario;
+
+            for &match_index in &remaining {
+                let outcome = (value % 3) as usize;
+                value /= 3;
+                apply_outcome(&mut simulated_matches, match_index, outcome);
+            }
+
+            simulation.refresh(&simulated_matches);
+            let groups = tie_groups_by_ranking(ranking, &simulation, &simulated_matches);
+            let groups = if ranking == full_ranking {
+                groups
+            } else {
+                refine_complete_tie_groups(
+                    full_ranking,
+                    &simulation,
+                    &simulated_matches,
+                    groups,
+                    &teams_with_remaining,
+                )
+            };
+            visit(&simulation, &groups, &teams_with_remaining);
+        }
+
+        Some(())
+    }
+
+    /// Enumerates win/draw/loss outcomes so a direct-comparison child can be
+    /// applied to the correct tie groups.
+    ///
+    /// Returns [`None`] when the search would exceed the internal limit or when
+    /// a remaining fixture references a team outside the table. The caller then
+    /// falls back to the analytical points-only calculation and reports a
+    /// conservative result.
+    fn direct_comparison_bounds(
+        &self,
+        ranking: &Ranking,
+        full_ranking: &Ranking,
+    ) -> Option<Vec<PositionCandidates>> {
+        let mut reachable = vec![vec![false; self.team_count + 1]; self.team_count];
+
+        self.for_each_outcome(ranking, full_ranking, |simulation, groups, _| {
+            self.track_positions(groups, simulation, &mut reachable);
+        })?;
+
+        Some(
+            reachable
+                .into_iter()
+                .map(|positions| {
+                    PositionCandidates::with_positions(
+                        BoundsKind::ExactPointsWithDirectComparison,
+                        positions,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Records every position in each unresolved tie group.
+    ///
+    /// A team tied at rank `r` in a group of `k` teams can finish anywhere from
+    /// `r` to `r + k - 1`. Using [`TableRow::position`] instead would silently
+    /// break the tie by team ID and could claim a guarantee that is not real.
+    fn track_positions(&self, groups: &[Vec<usize>], table: &Table, reachable: &mut [Vec<bool>]) {
+        let rows = table.rows();
+        let mut first_position = 1;
+
+        for group in groups {
+            let last_position = first_position + group.len() - 1;
+
+            for &row_index in group {
+                let positions = &mut reachable[self.team_indices[rows[row_index].team().id()]];
+                for reached in positions
+                    .iter_mut()
+                    .take(last_position + 1)
+                    .skip(first_position)
+                {
+                    *reached = true;
+                }
+            }
+
+            first_position = last_position + 1;
+        }
+    }
+
+    fn conservative_all(&self) -> Vec<PositionCandidates> {
+        self.table
+            .rows()
+            .iter()
+            .map(|row| {
+                let bounds = PositionBounds::calculate(self.table, self.matches, row.team().id())
+                    .expect("a table row's team is always present in the table");
+                PositionCandidates::from_range(bounds, self.team_count, BoundsKind::Conservative)
+            })
+            .collect()
+    }
+
+    fn all_positions_possible(&self) -> Vec<PositionCandidates> {
+        self.table
+            .rows()
+            .iter()
+            .map(|_| {
+                PositionCandidates::from_range(
+                    PositionBounds {
+                        best: 1,
+                        worst: self.team_count,
+                    },
+                    self.team_count,
+                    BoundsKind::Conservative,
+                )
+            })
+            .collect()
     }
 }
 
@@ -1138,7 +1118,11 @@ impl BestThirdRules {
             return Some(self.conservative_status(own_table, own_matches, team_id, ranking));
         };
 
-        let own_positions = own_summary.positions.get(team_id)?;
+        let own_row_index = own_table
+            .rows()
+            .iter()
+            .position(|row| row.team().id() == team_id)?;
+        let own_positions = own_summary.positions.get(own_row_index)?;
         let reaches_outside_top_two = own_positions.iter().skip(3).any(|&reached| reached);
         if !reaches_outside_top_two {
             return Some(BestThirdStatus::NotApplicable);
@@ -1225,8 +1209,7 @@ impl BestThirdRules {
         team_id: &str,
         ranking: &Ranking,
     ) -> BestThirdStatus {
-        let bounds =
-            PositionBounds::calculate_all_points_with_ranking(own_table, own_matches, ranking);
+        let bounds = PositionAnalysis::new(own_table, own_matches).calculate_all_points(ranking);
         let Some(own) = own_table
             .rows()
             .iter()
@@ -1312,8 +1295,9 @@ fn refine_complete_tie_groups(
 }
 
 struct ThirdSummary {
-    /// Reachable positions per team ID, indexed by ordinal position.
-    positions: HashMap<String, Vec<bool>>,
+    /// Reachable positions per team, indexed like [`Table::rows`] and then by
+    /// ordinal position.
+    positions: Vec<Vec<bool>>,
     /// Distinct rows that can finish third in at least one outcome.
     third_rows: Vec<ThirdRow>,
 }
@@ -1392,72 +1376,34 @@ fn summarize_thirds(
     ranking: &Ranking,
     full_ranking: &Ranking,
 ) -> Option<ThirdSummary> {
-    let (remaining, scenarios) = scenario_plan(table, matches)?;
-    let teams_with_remaining = teams_with_remaining(matches, &remaining);
-    let team_count = table.rows().len();
-    let mut positions: HashMap<String, Vec<bool>> = table
-        .rows()
-        .iter()
-        .map(|row| (row.team().id().to_owned(), vec![false; team_count + 1]))
-        .collect();
+    let analysis = PositionAnalysis::new(table, matches);
+    let mut positions = vec![vec![false; analysis.team_count + 1]; analysis.team_count];
     let mut third_rows = Vec::new();
     let mut seen = HashSet::new();
 
-    let mut simulation = table.clone();
-    let mut simulated_matches = matches.to_vec();
+    analysis.for_each_outcome(
+        ranking,
+        full_ranking,
+        |simulation, groups, teams_with_remaining| {
+            analysis.track_positions(groups, simulation, &mut positions);
 
-    for scenario in 0..scenarios {
-        let mut value = scenario;
-
-        for &match_index in &remaining {
-            let outcome = (value % 3) as usize;
-            value /= 3;
-            apply_outcome(&mut simulated_matches, match_index, outcome);
-        }
-
-        simulation.refresh(&simulated_matches);
-        let groups = tie_groups_by_ranking(ranking, &simulation, &simulated_matches);
-        let groups = if ranking == full_ranking {
-            groups
-        } else {
-            refine_complete_tie_groups(
-                full_ranking,
-                &simulation,
-                &simulated_matches,
-                groups,
-                &teams_with_remaining,
-            )
-        };
-        let mut first_position = 1;
-
-        for group in groups {
-            let last_position = first_position + group.len() - 1;
-
-            for &row_index in &group {
-                let row = &simulation.rows()[row_index];
-                let reached = positions
-                    .get_mut(row.team().id())
-                    .expect("a simulated table keeps the original teams");
-                for reached_position in reached
-                    .iter_mut()
-                    .take(last_position + 1)
-                    .skip(first_position)
-                {
-                    *reached_position = true;
-                }
-
+            let mut first_position = 1;
+            for group in groups {
+                let last_position = first_position + group.len() - 1;
                 if first_position <= 3 && 3 <= last_position {
-                    let goals_final = !teams_with_remaining.contains(row.team().id());
-                    let third = ThirdRow::from_table_row(row, goals_final);
-                    if seen.insert(third.key()) {
-                        third_rows.push(third);
+                    for &row_index in group {
+                        let row = &simulation.rows()[row_index];
+                        let goals_final = !teams_with_remaining.contains(row.team().id());
+                        let third = ThirdRow::from_table_row(row, goals_final);
+                        if seen.insert(third.key()) {
+                            third_rows.push(third);
+                        }
                     }
                 }
+                first_position = last_position + 1;
             }
-
-            first_position = last_position + 1;
-        }
-    }
+        },
+    )?;
 
     Some(ThirdSummary {
         positions,
@@ -1505,67 +1451,6 @@ pub enum BestThirdStatus {
     Eliminated,
 }
 
-/// A team's overall qualification outcome across its group position and the
-/// best-third route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum QualificationStatus {
-    /// The team is assured of finishing first in its group.
-    GroupWinner,
-    /// The team is assured of finishing second in its group.
-    GroupRunnerUp,
-    /// The team is assured of a top-two finish, but not of which position.
-    TopTwo,
-    /// The team is assured of qualifying as a best third-placed team.
-    BestThird,
-    /// The team cannot qualify by either route.
-    Eliminated,
-    /// No qualification route is settled yet.
-    Undecided,
-}
-
-impl QualificationStatus {
-    /// Combines a team's group qualification with its best-third status.
-    pub fn combine(qualification: &TeamQualification, third: Option<BestThirdStatus>) -> Self {
-        let bounds = qualification.bounds();
-        if bounds.best() == 1 && bounds.worst() == 1 {
-            return Self::GroupWinner;
-        }
-        if bounds.best() == 2 && bounds.worst() == 2 {
-            return Self::GroupRunnerUp;
-        }
-        if bounds.worst() <= 2 {
-            return Self::TopTwo;
-        }
-        if third == Some(BestThirdStatus::Guaranteed) {
-            return Self::BestThird;
-        }
-        if qualification.possible().is_empty() && third == Some(BestThirdStatus::Eliminated) {
-            return Self::Eliminated;
-        }
-        Self::Undecided
-    }
-
-    /// Whether this status guarantees a place in the next stage.
-    pub fn is_qualified(self) -> bool {
-        matches!(
-            self,
-            Self::GroupWinner | Self::GroupRunnerUp | Self::TopTwo | Self::BestThird
-        )
-    }
-
-    /// A short badge label for this status, empty when it is undecided.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::GroupWinner => "Qualified (1st)",
-            Self::GroupRunnerUp => "Qualified (2nd)",
-            Self::TopTwo => "Qualified",
-            Self::BestThird => "Qualified (best third)",
-            Self::Eliminated => "Eliminated",
-            Self::Undecided => "",
-        }
-    }
-}
-
 fn remaining_matches(matches: &[Match], team_id: &str) -> u32 {
     matches
         .iter()
@@ -1574,18 +1459,6 @@ fn remaining_matches(matches: &[Match], team_id: &str) -> u32 {
                 && (fixture.home_team().id() == team_id || fixture.away_team().id() == team_id)
         })
         .count() as u32
-}
-
-struct PositionTracker {
-    positions: Vec<bool>,
-}
-
-impl PositionTracker {
-    fn new(team_count: usize) -> Self {
-        Self {
-            positions: vec![false; team_count + 1],
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1716,47 +1589,6 @@ mod tests {
         assert!(rendered.contains("Zone"));
         assert!(rendered.contains("CL"));
         assert!(rendered.contains("REL"));
-    }
-
-    #[test]
-    fn qualification_status_combines_group_and_best_third() {
-        let a = team("A");
-        let b = team("B");
-        let c = team("C");
-        let d = team("D");
-        let mut table = Table::new(Ranking::goals_difference());
-        for team in [&a, &b, &c, &d] {
-            table.add_team(team.clone());
-        }
-        let matches: Vec<Match> = [(&a, &b), (&a, &c), (&a, &d), (&b, &c), (&b, &d), (&c, &d)]
-            .into_iter()
-            .map(|(home, away)| Match::played(None, home.clone(), away.clone(), 1, 0))
-            .collect();
-        table.refresh(&matches);
-
-        let rules =
-            QualificationRules::new()
-                .slot("W", "Winner", 1..=1)
-                .slot("R", "Runner-up", 2..=2);
-        let statuses = rules.qualify_table(&table, &matches);
-
-        let winner = statuses
-            .iter()
-            .find(|entry| entry.team_id() == "A")
-            .unwrap();
-        let status = QualificationStatus::combine(winner, None);
-        assert_eq!(status, QualificationStatus::GroupWinner);
-        assert!(status.is_qualified());
-        assert_eq!(status.label(), "Qualified (1st)");
-
-        let last = statuses
-            .iter()
-            .find(|entry| entry.team_id() == "D")
-            .unwrap();
-        assert_eq!(
-            QualificationStatus::combine(last, Some(BestThirdStatus::Eliminated)),
-            QualificationStatus::Eliminated
-        );
     }
 
     #[test]

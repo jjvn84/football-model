@@ -117,7 +117,7 @@ pub use fixture::{Match, MatchDate, MatchResult, Side};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
 pub use qualification::{
     BestThirdRules, BestThirdStatus, BoundsKind, PositionBounds, QualificationRules,
-    QualificationSlot, QualificationStatus, SlotId, TeamQualification, ThirdPlaceStanding,
+    QualificationSlot, SlotId, TeamQualification, ThirdPlaceStanding,
 };
 pub use ranking::{Criterion, Ranking, RankingParseError, RankingStrategy};
 pub use table::{Table, TableError, TableRow};
