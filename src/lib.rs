@@ -15,7 +15,7 @@
 //!   matches from win/draw/loss outcomes, follows the table's ranking and
 //!   applies direct comparison when the ranking uses it.
 //! * [`BestThirdRules`] — best-third calculations across groups using the same
-//!   points-only prefix.
+//!   ranking and outcome rules as qualification.
 //! * [`Bracket`] — knockout stage definitions and resolution from
 //!   qualification slots and recorded results, including optional two-legged
 //!   ties with away-goals tie-breaking.

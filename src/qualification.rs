@@ -1,4 +1,4 @@
-//! Qualification places and points-only assurance.
+//! Qualification places and result-based assurance.
 //!
 //! Tables only calculate standings. This module maps ordinal table positions
 //! to qualification slots (for example Champions League, Europa League or
@@ -22,10 +22,11 @@
 //! Without a head-to-head child, a dynamic program computes the endpoints on
 //! the path/cycle fixture graphs that occur in a league phase. With a
 //! direct-comparison child, the remaining win/draw/loss outcomes are enumerated
-//! so that the child can be applied to the correct tie groups; during that
-//! enumeration, a tie group whose teams have all completed their matches is
-//! refined with the full selected ranking. Other ties that the modelled
-//! criteria cannot break are treated adversarially.
+//! so that the child can be applied to the correct tie groups. When outcomes
+//! are enumerated (for direct comparison or for best-third summaries), a tie
+//! group whose teams have all completed their matches is refined with the full
+//! selected ranking. Other ties that the modelled criteria cannot break are
+//! treated adversarially.
 //!
 //! Guarantees are sound: this never claims that a team is assured when it is
 //! not. While matches remain, a pending goal difference or goal-based
@@ -72,10 +73,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::RangeInclusive;
 
-use crate::exact_points::{self, ScoreSpec};
+use crate::exact_points::{self, MatchOutcome, ScoreSpec};
 use crate::fixture::Match;
 use crate::group::Group;
-use crate::ranking::{Criterion, Ranking};
+use crate::ranking::{Criterion, CriterionStats, Ranking, compare_table_rows, group_tied_rows};
 use crate::table::{Table, TableRow};
 use crate::team::{SharedTeam, Team};
 
@@ -330,11 +331,13 @@ impl QualificationRules {
 /// The range of final positions a team can occupy.
 ///
 /// `best` is the highest position and `worst` the lowest. The range is always
-/// non-empty and contains the team's current position. For the conservative
-/// fallback this is an over-approximation. For the points-only calculation the
-/// endpoints are exact for the modelled ranking prefix, but intermediate
-/// positions are not guaranteed to be reachable unless the direct-comparison
-/// search ran.
+/// non-empty and contains the team's current position. For
+/// [`BoundsKind::ExactRanking`] and
+/// [`BoundsKind::ExactPointsWithDirectComparison`] every position in the range
+/// is reachable. For [`BoundsKind::ExactPoints`] the endpoints are exact for
+/// the modelled ranking prefix but intermediate positions may not be
+/// reachable. For [`BoundsKind::Conservative`] the range is an
+/// over-approximation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PositionBounds {
     best: usize,
@@ -444,8 +447,8 @@ fn teams_with_remaining(matches: &[Match], remaining: &[usize]) -> HashSet<Strin
 }
 
 /// Applies a win/draw/loss outcome using representatives of each result.
-fn apply_outcome(matches: &mut [Match], match_index: usize, outcome: usize) {
-    let (home_goals, away_goals) = [(1u8, 0u8), (0, 0), (0, 1)][outcome];
+fn apply_outcome(matches: &mut [Match], match_index: usize, outcome: MatchOutcome) {
+    let (home_goals, away_goals) = outcome.score();
     matches[match_index].set_score(home_goals, away_goals);
 }
 
@@ -454,28 +457,12 @@ fn apply_outcome(matches: &mut [Match], match_index: usize, outcome: usize) {
 /// Rows inside a group are tied on every modelled criterion and can occupy any
 /// of the group's positions.
 fn tie_groups_by_ranking(ranking: &Ranking, table: &Table, matches: &[Match]) -> Vec<Vec<usize>> {
-    let rows = table.rows();
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    order.sort_by(|&left, &right| {
-        ranking
-            .compare_rows(rows, matches, &rows[left], &rows[right])
-            .then_with(|| rows[left].team().id().cmp(rows[right].team().id()))
-    });
-
-    let mut groups = Vec::new();
-    let mut start = 0;
-    while start < order.len() {
-        let mut end = start + 1;
-        while end < order.len()
-            && ranking.compare_rows(rows, matches, &rows[order[end - 1]], &rows[order[end]])
-                == Ordering::Equal
-        {
-            end += 1;
-        }
-        groups.push(order[start..end].to_vec());
-        start = end;
-    }
-    groups
+    group_tied_rows(
+        ranking,
+        table.rows(),
+        matches,
+        (0..table.rows().len()).collect(),
+    )
 }
 
 /// How a set of position bounds was obtained.
@@ -492,8 +479,10 @@ pub enum BoundsKind {
     /// The endpoints are exact for the modelled prefix, including its
     /// direct-comparison (head-to-head) child.
     ///
-    /// Goal-based head-to-head criteria are still treated as unresolved while
-    /// matches remain. Reachable positions are tracked exactly.
+    /// Goal criteria are still treated as unresolved for ties involving a team
+    /// with a pending match; a tie group whose teams have all completed their
+    /// matches is refined with the full selected ranking. Reachable positions
+    /// are tracked exactly.
     ExactPointsWithDirectComparison,
     /// The endpoints are exact for the full selected ranking because no
     /// matches remain to be played.
@@ -741,7 +730,7 @@ impl<'a> PositionAnalysis<'a> {
             let mut value = scenario;
 
             for &match_index in &remaining {
-                let outcome = (value % 3) as usize;
+                let outcome = MatchOutcome::ALL[(value % 3) as usize];
                 value /= 3;
                 apply_outcome(&mut simulated_matches, match_index, outcome);
             }
@@ -878,8 +867,9 @@ impl TeamQualification {
     /// The position bounds.
     ///
     /// Exact for completed tables' full ranking, or for the modelled
-    /// points-only ranking prefix while matches remain. Components that the
-    /// calculation cannot solve exactly fall back to the conservative count.
+    /// points-only ranking prefix while matches remain. Use
+    /// [`bounds_kind`](Self::bounds_kind) to see when a conservative fallback
+    /// was needed.
     pub fn bounds(&self) -> PositionBounds {
         self.bounds
     }
@@ -887,9 +877,9 @@ impl TeamQualification {
     /// How the position bounds were obtained.
     ///
     /// This is [`BoundsKind::ExactRanking`], [`BoundsKind::ExactPoints`] or
-    /// [`BoundsKind::ExactPointsWithDirectComparison`] for
-    /// [`QualificationRules::qualify_table`], and [`BoundsKind::Conservative`]
-    /// when a fallback was needed.
+    /// [`BoundsKind::ExactPointsWithDirectComparison`] when exact bounds could
+    /// be calculated, and [`BoundsKind::Conservative`] when a fallback was
+    /// needed.
     pub fn bounds_kind(&self) -> BoundsKind {
         self.bounds_kind
     }
@@ -966,7 +956,7 @@ impl ThirdPlaceStanding {
         &self.team
     }
 
-    /// The ID of the group the team finished third in.
+    /// The ID of the group the team is currently placed third in.
     pub fn group_id(&self) -> &str {
         &self.group_id
     }
@@ -986,7 +976,8 @@ impl ThirdPlaceStanding {
         matches!(self.status, BestThirdStatus::Guaranteed)
     }
 
-    /// Whether the team can still be among the qualifying third places.
+    /// Whether the team's status is [`BestThirdStatus::Possible`]: it could
+    /// still qualify through the third-place route but is not yet guaranteed.
     pub fn is_possible(&self) -> bool {
         matches!(self.status, BestThirdStatus::Possible)
     }
@@ -1044,14 +1035,15 @@ impl BestThirdRules {
             .iter()
             .map(|group| (group.table(), group.matches()))
             .collect();
+        let prepared = PreparedThirds::new(&tables);
         let mut standings = Vec::new();
 
         for (group, (table, _matches)) in groups.iter().zip(&tables) {
             let Some(row) = table.rows().get(2) else {
                 continue;
             };
-            let status = self
-                .status(&tables, row.team().id(), ranking)
+            let status = prepared
+                .status(&tables, row.team().id(), ranking, self.qualify)
                 .unwrap_or(BestThirdStatus::Eliminated);
             standings.push(ThirdPlaceStanding {
                 team: row.team_shared().clone(),
@@ -1065,11 +1057,7 @@ impl BestThirdRules {
             .iter()
             .map(|standing| standing.row.clone())
             .collect();
-        standings.sort_by(|a, b| {
-            ranking
-                .compare_rows(&rows, &[], &a.row, &b.row)
-                .then_with(|| a.team().id().cmp(b.team().id()))
-        });
+        standings.sort_by(|a, b| compare_table_rows(ranking, &rows, &[], &a.row, &b.row));
         standings
     }
 
@@ -1093,11 +1081,58 @@ impl BestThirdRules {
     ///
     /// The result concerns the best-third route only. A team that is assured
     /// of a top-two finish is reported as [`BestThirdStatus::NotApplicable`].
+    /// Conservative fallbacks never report a guarantee that was not proved.
     pub fn status(
         &self,
         tables: &[(&Table, &[Match])],
         team_id: &str,
         ranking: &Ranking,
+    ) -> Option<BestThirdStatus> {
+        PreparedThirds::new(tables).status(tables, team_id, ranking, self.qualify)
+    }
+}
+
+/// The per-group third-place summaries used by [`BestThirdRules`].
+///
+/// Summaries are computed once so ranking every third-placed team does not
+/// re-enumerate each group's remaining outcomes.
+struct PreparedThirds {
+    rankings: Vec<Option<Ranking>>,
+    summaries: Vec<Option<ThirdSummary>>,
+}
+
+impl PreparedThirds {
+    fn new(tables: &[(&Table, &[Match])]) -> Self {
+        let mut rankings = Vec::with_capacity(tables.len());
+        let mut summaries = Vec::with_capacity(tables.len());
+
+        for (table, matches) in tables {
+            if table.rows().len() < 3 {
+                rankings.push(None);
+                summaries.push(None);
+                continue;
+            }
+
+            let group_ranking = ranking_for_group(table, matches, table.ranking());
+            let summary = group_ranking.as_ref().and_then(|group_ranking| {
+                summarize_thirds(table, matches, group_ranking, table.ranking())
+            });
+            rankings.push(group_ranking);
+            summaries.push(summary);
+        }
+
+        Self {
+            rankings,
+            summaries,
+        }
+    }
+
+    fn status(
+        &self,
+        tables: &[(&Table, &[Match])],
+        team_id: &str,
+        ranking: &Ranking,
+        qualify: usize,
     ) -> Option<BestThirdStatus> {
         let own_index = tables
             .iter()
@@ -1109,13 +1144,16 @@ impl BestThirdRules {
         }
 
         let own_group_ranking = own_table.ranking();
-        let Some(own_ranking) = ranking_for_group(own_table, own_matches, own_group_ranking) else {
+        if self.rankings[own_index].is_none() {
             return Some(BestThirdStatus::Possible);
-        };
-        let Some(own_summary) =
-            summarize_thirds(own_table, own_matches, &own_ranking, own_group_ranking)
-        else {
-            return Some(self.conservative_status(own_table, own_matches, team_id, ranking));
+        }
+        let Some(own_summary) = &self.summaries[own_index] else {
+            return Some(conservative_third_status(
+                own_table,
+                own_matches,
+                team_id,
+                own_group_ranking,
+            ));
         };
 
         let own_row_index = own_table
@@ -1138,16 +1176,11 @@ impl BestThirdRules {
             .collect();
 
         let mut other_summaries = Vec::new();
-        for (index, (table, matches)) in tables.iter().enumerate() {
+        for (index, (table, _matches)) in tables.iter().enumerate() {
             if index == own_index || table.rows().len() < 3 {
                 continue;
             }
-            let table_ranking = table.ranking();
-            let Some(group_ranking) = ranking_for_group(table, matches, table_ranking) else {
-                return Some(BestThirdStatus::Possible);
-            };
-            let Some(summary) = summarize_thirds(table, matches, &group_ranking, table_ranking)
-            else {
+            let (Some(_), Some(summary)) = (&self.rankings[index], &self.summaries[index]) else {
                 return Some(BestThirdStatus::Possible);
             };
             other_summaries.push(summary);
@@ -1178,10 +1211,10 @@ impl BestThirdRules {
                 }
             }
 
-            if max_ahead >= self.qualify {
+            if max_ahead >= qualify {
                 always_qualifies = false;
             }
-            if min_ahead < self.qualify {
+            if min_ahead < qualify {
                 ever_qualifies = true;
             }
         }
@@ -1201,32 +1234,36 @@ impl BestThirdRules {
             Some(BestThirdStatus::Eliminated)
         }
     }
+}
 
-    fn conservative_status(
-        &self,
-        own_table: &Table,
-        own_matches: &[Match],
-        team_id: &str,
-        ranking: &Ranking,
-    ) -> BestThirdStatus {
-        let bounds = PositionAnalysis::new(own_table, own_matches).calculate_all_points(ranking);
-        let Some(own) = own_table
-            .rows()
-            .iter()
-            .zip(&bounds)
-            .find(|(row, _)| row.team().id() == team_id)
-            .map(|(_, bounds)| bounds.bounds())
-        else {
-            return BestThirdStatus::Possible;
-        };
+/// Conservative best-third status for a group whose outcome search is too
+/// large.
+///
+/// Group positions use the group's own ranking, not the cross-group ranking
+/// used to compare third-placed teams.
+fn conservative_third_status(
+    own_table: &Table,
+    own_matches: &[Match],
+    team_id: &str,
+    group_ranking: &Ranking,
+) -> BestThirdStatus {
+    let bounds = PositionAnalysis::new(own_table, own_matches).calculate_all_points(group_ranking);
+    let Some(own) = own_table
+        .rows()
+        .iter()
+        .zip(&bounds)
+        .find(|(row, _)| row.team().id() == team_id)
+        .map(|(_, bounds)| bounds.bounds())
+    else {
+        return BestThirdStatus::Possible;
+    };
 
-        if own.best() > 3 {
-            BestThirdStatus::Eliminated
-        } else if own.worst() < 3 {
-            BestThirdStatus::NotApplicable
-        } else {
-            BestThirdStatus::Possible
-        }
+    if own.best() > 3 {
+        BestThirdStatus::Eliminated
+    } else if own.worst() < 3 {
+        BestThirdStatus::NotApplicable
+    } else {
+        BestThirdStatus::Possible
     }
 }
 
@@ -1266,29 +1303,7 @@ fn refine_complete_tie_groups(
             continue;
         }
 
-        let mut ordered = group;
-        ordered.sort_by(|&left, &right| {
-            full_ranking
-                .compare_rows(rows, matches, &rows[left], &rows[right])
-                .then_with(|| rows[left].team().id().cmp(rows[right].team().id()))
-        });
-
-        let mut start = 0;
-        while start < ordered.len() {
-            let mut end = start + 1;
-            while end < ordered.len()
-                && full_ranking.compare_rows(
-                    rows,
-                    matches,
-                    &rows[ordered[end - 1]],
-                    &rows[ordered[end]],
-                ) == Ordering::Equal
-            {
-                end += 1;
-            }
-            refined.push(ordered[start..end].to_vec());
-            start = end;
-        }
+        refined.extend(group_tied_rows(full_ranking, rows, matches, group));
     }
 
     refined
@@ -1310,61 +1325,23 @@ struct ThirdSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ThirdRow {
     team_id: String,
-    points: u32,
-    won: u32,
-    wins_away: u32,
-    tiebreak: i32,
-    goals_difference: i32,
-    goals_for: u32,
-    goals_away: u32,
-    goals_final: bool,
+    stats: CriterionStats,
 }
 
 impl ThirdRow {
     fn from_table_row(row: &TableRow, goals_final: bool) -> Self {
         Self {
             team_id: row.team().id().to_owned(),
-            points: row.points(),
-            won: row.won(),
-            wins_away: row.wins_away(),
-            tiebreak: row.tiebreak(),
-            goals_difference: if goals_final {
-                row.goals_difference()
-            } else {
-                0
-            },
-            goals_for: if goals_final { row.goals_for() } else { 0 },
-            goals_away: if goals_final { row.goals_away() } else { 0 },
-            goals_final,
+            stats: CriterionStats::from_row(row, goals_final),
         }
     }
 
-    fn key(&self) -> (String, u32, u32, u32, i32, i32, u32, u32, bool) {
-        (
-            self.team_id.clone(),
-            self.points,
-            self.won,
-            self.wins_away,
-            self.tiebreak,
-            self.goals_difference,
-            self.goals_for,
-            self.goals_away,
-            self.goals_final,
-        )
+    fn key(&self) -> (String, CriterionStats) {
+        (self.team_id.clone(), self.stats)
     }
 
     fn value(&self, criterion: Criterion) -> Option<i64> {
-        match criterion {
-            Criterion::Points => Some(i64::from(self.points)),
-            Criterion::Wins => Some(i64::from(self.won)),
-            Criterion::AwayWins => Some(i64::from(self.wins_away)),
-            Criterion::Tiebreak => Some(i64::from(self.tiebreak)),
-            Criterion::GoalsDifference => {
-                self.goals_final.then(|| i64::from(self.goals_difference))
-            }
-            Criterion::GoalsFor => self.goals_final.then(|| i64::from(self.goals_for)),
-            Criterion::GoalsAway => self.goals_final.then(|| i64::from(self.goals_away)),
-        }
+        self.stats.value(criterion)
     }
 }
 
@@ -1443,8 +1420,8 @@ pub enum BestThirdStatus {
     Guaranteed,
     /// The team could still be one of the qualifying third-placed teams.
     ///
-    /// The points-only status treats this as an upper bound: a later
-    /// tie-breaker that is not modelled may still decide the race.
+    /// This is an upper bound: a criterion that is not modelled while matches
+    /// remain, or a conservative fallback, may still keep the team out.
     Possible,
     /// The team cannot be one of the qualifying third-placed teams. The team
     /// may still qualify directly through a top-two finish.
@@ -1535,8 +1512,18 @@ mod tests {
         // A naive per-team maximum would let both R1 and R2 reach six points,
         // implying a third-placed team on six. Their remaining mutual match can
         // only put the third-placed team on four.
-        assert!(summary.third_rows.iter().all(|row| row.points <= 4));
-        assert!(summary.third_rows.iter().any(|row| row.points == 4));
+        assert!(
+            summary
+                .third_rows
+                .iter()
+                .all(|row| row.value(Criterion::Points).unwrap() <= 4)
+        );
+        assert!(
+            summary
+                .third_rows
+                .iter()
+                .any(|row| row.value(Criterion::Points).unwrap() == 4)
+        );
     }
 
     #[test]
@@ -1732,5 +1719,52 @@ mod tests {
         assert_eq!(standings[1].team().id(), "B3");
         assert_eq!(standings[1].group_id(), "B");
         assert_eq!(standings[1].status(), BestThirdStatus::Eliminated);
+    }
+
+    #[test]
+    fn conservative_best_third_status_uses_the_groups_own_ranking() {
+        let mut group = Group::new("G", "Group", Ranking::from_strategy("Points").unwrap());
+        let a = group.add_team(Team::new("A", "A"));
+        let b = group.add_team(Team::new("B", "B"));
+        let c = group.add_team(Team::new("C", "C"));
+        let d = group.add_team(Team::new("D", "D"));
+        let e = group.add_team(Team::new("E", "E"));
+
+        for _ in 0..20 {
+            group
+                .add_match(Match::played(None, a.clone(), b.clone(), 1, 0))
+                .unwrap();
+        }
+        // Thirteen remaining matches exceed MAX_SCENARIOS, forcing the
+        // conservative best-third fallback.
+        for _ in 0..4 {
+            group
+                .add_match(Match::unplayed(None, b.clone(), c.clone()))
+                .unwrap();
+            group
+                .add_match(Match::unplayed(None, c.clone(), d.clone()))
+                .unwrap();
+            group
+                .add_match(Match::unplayed(None, d.clone(), e.clone()))
+                .unwrap();
+        }
+        group
+            .add_match(Match::unplayed(None, e.clone(), b.clone()))
+            .unwrap();
+
+        let tables = [(group.table(), group.matches())];
+        let rules = BestThirdRules::new(2);
+        let cross_group = Ranking::from_strategy("GoalsDifference,GoalsFor").unwrap();
+
+        // The fallback must rank group positions with the group's own Points
+        // ranking, not the cross-group goal ranking.
+        assert_eq!(
+            rules.status(&tables, "A", &cross_group),
+            Some(BestThirdStatus::NotApplicable)
+        );
+        assert_eq!(
+            rules.status(&tables, "A", &Ranking::from_strategy("Points").unwrap()),
+            Some(BestThirdStatus::NotApplicable)
+        );
     }
 }

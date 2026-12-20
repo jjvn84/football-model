@@ -6,7 +6,7 @@ use std::fmt;
 
 use crate::fixture::{Match, Side};
 use crate::qualification::{QualificationRules, TeamQualification};
-use crate::ranking::Ranking;
+use crate::ranking::{Ranking, group_tied_rows};
 use crate::team::{SharedTeam, Team};
 
 /// A single row in a table.
@@ -304,53 +304,26 @@ impl Table {
             row.refresh(matches);
         }
 
-        let sorted_rows = {
-            let rows = &self.rows;
-            let ranking = &self.ranking;
+        let groups = group_tied_rows(
+            &self.ranking,
+            &self.rows,
+            matches,
+            (0..self.rows.len()).collect(),
+        );
 
-            let mut order: Vec<usize> = (0..rows.len()).collect();
-            order.sort_by(|&left, &right| {
-                ranking
-                    .compare_rows(rows, matches, &rows[left], &rows[right])
-                    .then_with(|| rows[left].team.id().cmp(rows[right].team.id()))
-            });
-
-            order
-                .into_iter()
-                .map(|index| rows[index].clone())
-                .collect::<Vec<_>>()
-        };
-        self.rows = sorted_rows;
-
-        let ranks = {
-            let rows = &self.rows;
-            let ranking = &self.ranking;
-
-            let mut ranks = vec![0usize; rows.len()];
-            let mut current_rank = 0usize;
-            let mut next_rank = 0usize;
-
-            for index in 0..rows.len() {
-                next_rank += 1;
-
-                let equal_to_previous = index > 0
-                    && ranking.compare_rows(rows, matches, &rows[index - 1], &rows[index])
-                        == Ordering::Equal;
-
-                if !equal_to_previous {
-                    current_rank = next_rank;
-                }
-
-                ranks[index] = current_rank;
+        let mut sorted = Vec::with_capacity(self.rows.len());
+        let mut position = 1;
+        for group in groups {
+            let rank = position;
+            for index in group {
+                let mut row = self.rows[index].clone();
+                row.position = position;
+                row.rank = rank;
+                sorted.push(row);
+                position += 1;
             }
-
-            ranks
-        };
-
-        for (index, (row, rank)) in self.rows.iter_mut().zip(ranks).enumerate() {
-            row.position = index + 1;
-            row.rank = rank;
         }
+        self.rows = sorted;
     }
 
     /// Refreshes the table from `matches` and returns it as a printable string.
@@ -359,8 +332,8 @@ impl Table {
         self.to_string()
     }
 
-    /// Refreshes the table and returns points-only qualification status using
-    /// the table's selected ranking.
+    /// Refreshes the table and returns qualification status using the table's
+    /// selected ranking.
     ///
     /// See [`QualificationRules::qualify_table`] for the calculation.
     pub fn qualify(

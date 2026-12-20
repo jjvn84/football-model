@@ -3,6 +3,7 @@
 //! The Java reference project calls this concept `Group`. It works equally
 //! well for a tournament group and for a league.
 
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
 
@@ -198,23 +199,31 @@ impl Group {
         raw_data: &str,
         ranking: Ranking,
     ) -> Result<Self, CrossTableError> {
-        let lines: Vec<&str> = raw_data
+        let rows: Vec<(usize, &str)> = raw_data
             .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty())
             .collect();
 
-        if lines.is_empty() {
+        if rows.is_empty() {
             return Err(CrossTableError::Empty);
         }
 
         let mut group = Self::new(id, name, ranking);
 
         // Determine teams from the first column.
-        for (index, line) in lines.iter().enumerate() {
+        let mut seen_teams = HashSet::new();
+        for &(line_number, line) in &rows {
             let team_name = line.split(',').next().unwrap_or("").trim();
             if team_name.is_empty() {
-                return Err(CrossTableError::EmptyTeamName { line: index + 1 });
+                return Err(CrossTableError::EmptyTeamName { line: line_number });
+            }
+            if !seen_teams.insert(team_name) {
+                return Err(CrossTableError::DuplicateTeamName {
+                    line: line_number,
+                    team_name: team_name.to_owned(),
+                });
             }
             group.add_team(Team::new(team_name, team_name));
         }
@@ -223,11 +232,11 @@ impl Group {
         let expected_tokens = teams.len() * 2;
 
         // Parse the match results.
-        for (row_index, line) in lines.iter().enumerate() {
+        for (row_index, &(line_number, line)) in rows.iter().enumerate() {
             let tokens: Vec<&str> = line.split(',').map(str::trim).collect();
             if tokens.len() != expected_tokens {
                 return Err(CrossTableError::InvalidColumnCount {
-                    line: row_index + 1,
+                    line: line_number,
                     expected: expected_tokens,
                     found: tokens.len(),
                 });
@@ -243,9 +252,9 @@ impl Group {
                     continue;
                 }
 
-                let home_score = parse_score(tokens[token_index], row_index + 1, column_index + 1)?;
+                let home_score = parse_score(tokens[token_index], line_number, token_index + 1)?;
                 let away_score =
-                    parse_score(tokens[token_index + 1], row_index + 1, column_index + 1)?;
+                    parse_score(tokens[token_index + 1], line_number, token_index + 2)?;
                 token_index += 2;
 
                 group.push_match(Match::played(
@@ -319,8 +328,8 @@ impl Group {
         output
     }
 
-    /// Recalculates the table and returns points-only qualification status
-    /// using the group's selected ranking.
+    /// Recalculates the table and returns qualification status using the
+    /// group's selected ranking.
     ///
     /// See [`QualificationRules::qualify_table`] for the calculation.
     pub fn qualify(&mut self, rules: &QualificationRules) -> Vec<TeamQualification> {
@@ -372,12 +381,20 @@ pub enum CrossTableError {
     Empty,
     /// A row has an empty team name.
     EmptyTeamName {
-        /// One-based line number in the input.
+        /// One-based line number in the input. Blank lines are counted.
         line: usize,
+    },
+    /// Two rows have the same team name.
+    DuplicateTeamName {
+        /// One-based line number of the repeated row in the input. Blank lines
+        /// are counted.
+        line: usize,
+        /// The repeated team name.
+        team_name: String,
     },
     /// A row does not have the expected number of columns.
     InvalidColumnCount {
-        /// One-based line number in the input.
+        /// One-based line number in the input. Blank lines are counted.
         line: usize,
         /// Number of columns required for this table.
         expected: usize,
@@ -386,9 +403,9 @@ pub enum CrossTableError {
     },
     /// A score cell is not a valid number.
     InvalidScore {
-        /// One-based line number in the input.
+        /// One-based line number in the input. Blank lines are counted.
         line: usize,
-        /// One-based column number in the row.
+        /// One-based comma-separated field number in the row.
         column: usize,
         /// The text that could not be parsed.
         value: String,
@@ -403,6 +420,9 @@ impl fmt::Display for CrossTableError {
             Self::Empty => f.write_str("cross-table is empty"),
             Self::EmptyTeamName { line } => {
                 write!(f, "line {line}: team name is empty")
+            }
+            Self::DuplicateTeamName { line, team_name } => {
+                write!(f, "line {line}: duplicate team name \"{team_name}\"")
             }
             Self::InvalidColumnCount {
                 line,
@@ -494,6 +514,55 @@ mod tests {
                 .unwrap_err();
 
         assert!(matches!(error, CrossTableError::InvalidColumnCount { .. }));
+    }
+
+    #[test]
+    fn rejects_duplicate_team_rows_in_a_cross_table() {
+        let raw_data = "Team A,---\nTeam A,---";
+        let error =
+            Group::parse_cross_table("broken", "Broken", raw_data, Ranking::direct_comparison())
+                .unwrap_err();
+
+        assert_eq!(
+            error,
+            CrossTableError::DuplicateTeamName {
+                line: 2,
+                team_name: "Team A".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn cross_table_errors_count_blank_input_lines() {
+        let raw_data = "\nTeam A,---\n\nTeam A,---";
+        let error =
+            Group::parse_cross_table("broken", "Broken", raw_data, Ranking::direct_comparison())
+                .unwrap_err();
+
+        assert_eq!(
+            error,
+            CrossTableError::DuplicateTeamName {
+                line: 4,
+                team_name: "Team A".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn cross_table_invalid_score_reports_input_line_and_field() {
+        let raw_data = "\nTeam A,---,2,x\nTeam B,1,2,---";
+        let error =
+            Group::parse_cross_table("broken", "Broken", raw_data, Ranking::direct_comparison())
+                .unwrap_err();
+
+        assert_eq!(
+            error,
+            CrossTableError::InvalidScore {
+                line: 2,
+                column: 4,
+                value: "x".to_owned(),
+            }
+        );
     }
 
     #[test]

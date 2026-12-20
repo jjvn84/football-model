@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tell how a team's bounds were obtained.
 - `Ranking::uses_direct_comparison` to detect head-to-head rankings that cannot
   be summarised by independent per-team bounds.
+- `Match::increment_score` and `Match::decrement_score` for adjusting one side
+  of an optional score by one goal.
 
 ### Changed
 
@@ -50,9 +52,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `BestThirdRules::status`) and `TeamQualification::bounds` /
   `bounds_kind`.
 - Excluded the GitHub Actions workflow from the published crate package.
+- `Bracket::resolve_results` now propagates structural resolution errors such as
+  `BracketError::SameTeam` instead of silently skipping affected matches.
+- `BracketError::AmbiguousPenalties` is renamed to
+  `BracketError::PenaltiesOnFirstLeg`; its documentation and display message
+  now describe a shoot-out attached to the first leg.
+- `BestThirdRules::rank_thirds_with_ranking` computes each group's third-place
+  summary once instead of re-running the outcome search for every team.
+
+### Fixed
+
+- `BestThirdRules::status` now uses the group's own ranking, not the cross-group
+  ranking, in its conservative fallback when the outcome search is too large.
+- `Group::parse_cross_table` rejects duplicate team rows with
+  `CrossTableError::DuplicateTeamName` instead of panicking with an
+  out-of-bounds index.
+- `Group::parse_cross_table` reports original input line numbers (including
+  blank lines) in cross-table errors and the actual comma-separated field
+  number for `CrossTableError::InvalidScore`.
+- Two-legged leg validation now rejects a leg that names the same team on both
+  sides.
 
 ### Removed
 
+- `Match::bump_score`; use `Match::increment_score` or
+  `Match::decrement_score` instead.
 - `BestThirdRules::status_with_ranking` and
   `BestThirdRules::status_with_fallback`.
 - `BestThirdRules::status_in_groups` and
@@ -72,6 +96,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added an installation section and documented the minimum Rust version.
 - Documented how qualification and best-third calculations follow the selected
   ranking and their soundness assumptions.
+- Listed `Tiebreak` and its `FairPlay` alias in the ranking strategy grammar and
+  clarified that `BracketFixture::to_match` uses the fixture's home/away order
+  rather than a two-legged tie's first-leg host.
+- Made the `BestThirdRules` README example self-contained by defining its
+  `tables` input and added a "Possible uses" section to the README.
+- Synchronised ranking-strategy, qualification, position-bound, and bracket
+  leg-validation documentation with the implemented behaviour.
 
 ## [0.1.0]
 

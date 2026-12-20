@@ -50,7 +50,8 @@ The crate requires Rust 1.88 or newer.
   - overall goal difference with Bundesliga head-to-head rules (Bundesliga),
   - Champions League league phase (points, goal difference, goals scored,
     away goals, wins and away wins),
-  - pure away goals (competitions that still use them).
+  - points, goal difference and overall away goals (competitions that still
+    use away goals).
 - **Strategy-string parser** for custom ranking rules.
 - **Cross-table parser** for compact historical result data.
 - **Qualification slots** with sound assurance from match outcomes that uses
@@ -59,6 +60,32 @@ The crate requires Rust 1.88 or newer.
   teams.
 - **Knockout brackets** that resolve qualification slots and previous-round
   results into concrete fixtures, one or two legs per tie.
+
+## Possible uses
+
+The crate is a rules and calculation engine for results you supply; match
+simulation, predictions, user interfaces and storage belong to the calling
+application. It can serve as a building block for:
+
+- **Football simulation and career games** that need league tables,
+  configurable tie-breakers, qualification rules, best-third rankings and
+  knockout brackets with one- or two-legged ties.
+- **Live scores, matchday apps and club websites** showing standings, who is
+  guaranteed or still able to qualify, and how remaining fixtures can change
+  the table.
+- **Prediction pools, office leagues and fantasy-competition companion tools**
+  that evaluate entries against group tables, qualification rules and bracket
+  outcomes. The crate models the competition rules, not the pool's scoring
+  system.
+- **Sports journalism and analysis tools** for explaining tie-breaks,
+  head-to-head results, qualification scenarios and knockout permutations.
+- **Tournament administration and custom league software** that assigns
+  qualifiers to slots, tracks best third-placed teams and records bracket
+  results.
+- **Historical or statistical projects** that parse compact cross-table data
+  and recompute standings under custom ranking strategies.
+- **Teaching and research tools** for experimenting with ranking criteria,
+  direct-comparison rules and result-based qualification bounds.
 
 ## Quick start
 
@@ -162,8 +189,9 @@ on points are first compared inside a mini-table made from their mutual
 matches. Only if they are still equal does the overall goal difference apply.
 
 `Euro2024` and `PrimeraDivision` both use that direct-comparison tree.
-`Bundesliga` compares overall goal difference and goals scored before applying
-head-to-head rules and overall away goals. `ChampionsLeagueLeaguePhase` applies
+`Bundesliga` ranks by points, then overall goal difference and goals scored
+before applying head-to-head rules and overall away goals.
+`ChampionsLeagueLeaguePhase` applies
 the league-phase criteria that can be computed from a table: points, goal
 difference, goals scored, away goals, wins and away wins. Criteria that need
 data outside a table—such as opponent records, disciplinary points and club
@@ -259,7 +287,13 @@ For tournaments with best third-placed teams, `BestThirdRules` provides the
 corresponding group-spanning status:
 
 ```rust
-use football_model::{BestThirdRules, Ranking};
+use football_model::{BestThirdRules, Group, Ranking, Team};
+
+let mut group = Group::new("A", "Group A", Ranking::goals_difference());
+for id in ["A1", "A2", "A3", "A4"] {
+    group.add_team(Team::new(id, id));
+}
+let tables = [(group.table(), group.matches())];
 
 let rules = BestThirdRules::new(8);
 let ranking = Ranking::from_strategy("Points,Wins,AwayWins").unwrap();

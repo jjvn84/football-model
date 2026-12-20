@@ -10,10 +10,11 @@
 //!   rivals drop as many points as possible.
 //!
 //! The remaining-match graph is a union of components. When every team in a
-//! component has at most two matches left, the component is a path or a cycle
-//! and a small dynamic program computes the exact number of rivals that can
-//! reach (or stay below) a score. For irregular graphs the component falls back
-//! to the standard per-team bound, and the result is marked as conservative.
+//! component has at most two matches left and the component is a simple path
+//! or cycle, a small dynamic program computes the exact number of rivals that
+//! can reach (or stay below) a score. For irregular graphs the component falls
+//! back to the standard per-team bound, and the result is marked as
+//! conservative.
 //!
 //! Ties on the modelled criteria are resolved in favour of the question being
 //! asked: the worst-position calculation lets tied rivals finish ahead, and the
@@ -22,7 +23,7 @@
 
 use std::collections::HashMap;
 
-use crate::ranking::Criterion;
+use crate::ranking::{Criterion, CriterionStats};
 use crate::table::TableRow;
 
 /// An undirected remaining fixture. `home` and `away` only decide which side
@@ -35,20 +36,29 @@ struct Edge {
 
 /// The three possible results of a remaining fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MatchOutcome {
+pub(crate) enum MatchOutcome {
     HomeWin,
     Draw,
     AwayWin,
 }
 
 impl MatchOutcome {
-    const ALL: [Self; 3] = [Self::HomeWin, Self::Draw, Self::AwayWin];
+    pub(crate) const ALL: [Self; 3] = [Self::HomeWin, Self::Draw, Self::AwayWin];
 
-    const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         match self {
             Self::HomeWin => 0,
             Self::Draw => 1,
             Self::AwayWin => 2,
+        }
+    }
+
+    /// A representative scoreline for the outcome.
+    pub(crate) const fn score(self) -> (u8, u8) {
+        match self {
+            Self::HomeWin => (1, 0),
+            Self::Draw => (0, 0),
+            Self::AwayWin => (0, 1),
         }
     }
 }
@@ -131,17 +141,12 @@ impl ScoreSpec {
 
     pub(crate) fn initial(&self, row: &TableRow) -> Score {
         let mut score = Score::new(self.criteria.len());
+        let stats = CriterionStats::from_row(row, true);
 
         for (index, criterion) in self.criteria.iter().enumerate() {
-            let value = match criterion {
-                Criterion::Points => i64::from(row.points()),
-                Criterion::Wins => i64::from(row.won()),
-                Criterion::AwayWins => i64::from(row.wins_away()),
-                Criterion::Tiebreak => i64::from(row.tiebreak()),
-                Criterion::GoalsDifference | Criterion::GoalsFor | Criterion::GoalsAway => {
-                    unreachable!("goal criteria are not part of a points-only score")
-                }
-            };
+            let value = stats
+                .points_value(*criterion)
+                .expect("goal criteria are not part of a points-only score");
             score.set(index, value);
         }
 
@@ -326,8 +331,8 @@ pub fn worst_positions(
 /// The highest position each team can still finish in.
 ///
 /// The team wins every remaining match, while rivals are held to their lowest
-/// possible totals. A result worse than 24th therefore means the team can no
-/// longer reach the play-offs: it is eliminated.
+/// possible totals. If the team's best possible position is below a
+/// qualification cut-off, it can no longer reach it.
 pub fn best_positions(
     team_count: usize,
     scores: &[Score],

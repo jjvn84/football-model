@@ -489,27 +489,34 @@ impl Match {
         self.away_score = None;
     }
 
-    /// Adjusts one side of an optional score, returning the next score.
+    /// Increments one side of an optional score by one goal, returning the next
+    /// score.
     ///
-    /// `side` selects the home or away score. Decrementing a side that is
-    /// already at zero clears the whole result, so an edited match can return
-    /// to "not played" instead of becoming a 0–0 draw.
-    ///
-    /// Only the sign of `delta` matters when decrementing: any negative value
-    /// subtracts one goal, regardless of its magnitude. Positive values are
-    /// added in full and saturate at `u8::MAX`.
-    pub fn bump_score(score: Option<(u8, u8)>, side: Side, delta: i8) -> Option<(u8, u8)> {
+    /// `side` selects the home or away score. A match without a result starts
+    /// at 0–0, so incrementing an unplayed match marks it as played. The score
+    /// saturates at `u8::MAX`.
+    pub fn increment_score(score: Option<(u8, u8)>, side: Side) -> Option<(u8, u8)> {
         let (home, away) = score.unwrap_or((0, 0));
         let mut values = [home, away];
         let index = side.index();
-        if delta < 0 {
-            if values[index] == 0 {
-                return None;
-            }
-            values[index] -= 1;
-        } else {
-            values[index] = values[index].saturating_add(delta as u8);
+        values[index] = values[index].saturating_add(1);
+        Some((values[0], values[1]))
+    }
+
+    /// Decrements one side of an optional score by one goal, returning the next
+    /// score.
+    ///
+    /// Decrementing a side that is already at zero clears the whole result, so
+    /// an edited match can return to "not played" instead of becoming a 0–0
+    /// draw. An unplayed match stays unplayed.
+    pub fn decrement_score(score: Option<(u8, u8)>, side: Side) -> Option<(u8, u8)> {
+        let (home, away) = score?;
+        let mut values = [home, away];
+        let index = side.index();
+        if values[index] == 0 {
+            return None;
         }
+        values[index] -= 1;
         Some((values[0], values[1]))
     }
 
@@ -658,26 +665,31 @@ mod tests {
     }
 
     #[test]
-    fn bump_score_clears_a_result_at_zero() {
-        assert_eq!(Match::bump_score(None, Side::Home, 1), Some((1, 0)));
+    fn increment_score_starts_at_zero_and_saturates() {
+        assert_eq!(Match::increment_score(None, Side::Home), Some((1, 0)));
+        assert_eq!(Match::increment_score(None, Side::Away), Some((0, 1)));
         assert_eq!(
-            Match::bump_score(Some((1, 0)), Side::Home, -1),
-            Some((0, 0))
+            Match::increment_score(Some((2, 1)), Side::Home),
+            Some((3, 1))
         );
-        assert_eq!(Match::bump_score(Some((0, 0)), Side::Away, -1), None);
         assert_eq!(
-            Match::bump_score(Some((2, 1)), Side::Away, -1),
-            Some((2, 0))
+            Match::increment_score(Some((u8::MAX, 0)), Side::Home),
+            Some((u8::MAX, 0))
         );
     }
 
     #[test]
-    fn bump_score_uses_only_the_sign_of_a_negative_delta() {
+    fn decrement_score_clears_a_result_at_zero() {
+        assert_eq!(Match::decrement_score(None, Side::Home), None);
         assert_eq!(
-            Match::bump_score(Some((2, 1)), Side::Home, -5),
-            Some((1, 1))
+            Match::decrement_score(Some((1, 0)), Side::Home),
+            Some((0, 0))
         );
-        assert_eq!(Match::bump_score(Some((2, 1)), Side::Home, 3), Some((5, 1)));
+        assert_eq!(Match::decrement_score(Some((0, 0)), Side::Away), None);
+        assert_eq!(
+            Match::decrement_score(Some((2, 1)), Side::Away),
+            Some((2, 0))
+        );
     }
 
     #[test]

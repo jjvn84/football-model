@@ -32,7 +32,7 @@
 //! strategy  := term ("," strategy)?
 //! term      := NAME ("(" strategy ")")?
 //! NAME      := "Points" | "GoalsDifference" | "GoalsFor" | "GoalsAway"
-//!            | "Wins" | "AwayWins"
+//!            | "Wins" | "AwayWins" | "Tiebreak" | "FairPlay"
 //! ```
 //!
 //! The built-in strategies cover the criteria that the ranking engine can
@@ -160,6 +160,107 @@ impl fmt::Display for Criterion {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// A snapshot of the criterion values of a table row.
+///
+/// This is the single place that maps a [`Criterion`] to the corresponding
+/// table statistic. Goal statistics are available only when they are final;
+/// while a match is still pending, a goal criterion has no settled value and
+/// maps to [`None`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct CriterionStats {
+    points: i64,
+    won: i64,
+    wins_away: i64,
+    tiebreak: i64,
+    goals_difference: i64,
+    goals_for: i64,
+    goals_away: i64,
+    goals_final: bool,
+}
+
+impl CriterionStats {
+    pub(crate) fn from_row(row: &TableRow, goals_final: bool) -> Self {
+        Self {
+            points: i64::from(row.points()),
+            won: i64::from(row.won()),
+            wins_away: i64::from(row.wins_away()),
+            tiebreak: i64::from(row.tiebreak()),
+            goals_difference: i64::from(row.goals_difference()),
+            goals_for: i64::from(row.goals_for()),
+            goals_away: i64::from(row.goals_away()),
+            goals_final,
+        }
+    }
+
+    /// The value of `criterion`, or [`None`] when it depends on pending goals.
+    pub(crate) fn value(self, criterion: Criterion) -> Option<i64> {
+        match criterion {
+            Criterion::Points => Some(self.points),
+            Criterion::Wins => Some(self.won),
+            Criterion::AwayWins => Some(self.wins_away),
+            Criterion::Tiebreak => Some(self.tiebreak),
+            Criterion::GoalsDifference => self.goals_final.then_some(self.goals_difference),
+            Criterion::GoalsFor => self.goals_final.then_some(self.goals_for),
+            Criterion::GoalsAway => self.goals_final.then_some(self.goals_away),
+        }
+    }
+
+    /// The value of a points-modelled criterion.
+    ///
+    /// Returns [`None`] for goal criteria even when their statistics are
+    /// final, because they cannot be part of a points-only score.
+    pub(crate) fn points_value(self, criterion: Criterion) -> Option<i64> {
+        if criterion.is_points_modelled() {
+            self.value(criterion)
+        } else {
+            None
+        }
+    }
+}
+
+/// Orders two table rows by `ranking`, breaking unresolved ties by team ID.
+pub(crate) fn compare_table_rows(
+    ranking: &Ranking,
+    rows: &[TableRow],
+    matches: &[Match],
+    left: &TableRow,
+    right: &TableRow,
+) -> Ordering {
+    ranking
+        .compare_rows(rows, matches, left, right)
+        .then_with(|| left.team().id().cmp(right.team().id()))
+}
+
+/// Sorts `order` with `ranking` and groups consecutive rows that remain tied.
+///
+/// The sort breaks unresolved ties by team ID so the result is deterministic;
+/// each group contains only teams that `ranking` considers equal.
+pub(crate) fn group_tied_rows(
+    ranking: &Ranking,
+    rows: &[TableRow],
+    matches: &[Match],
+    mut order: Vec<usize>,
+) -> Vec<Vec<usize>> {
+    order.sort_by(|&left, &right| {
+        compare_table_rows(ranking, rows, matches, &rows[left], &rows[right])
+    });
+
+    let mut groups = Vec::new();
+    let mut start = 0;
+    while start < order.len() {
+        let mut end = start + 1;
+        while end < order.len()
+            && ranking.compare_rows(rows, matches, &rows[order[end - 1]], &rows[order[end]])
+                == Ordering::Equal
+        {
+            end += 1;
+        }
+        groups.push(order[start..end].to_vec());
+        start = end;
+    }
+    groups
 }
 
 /// A ranking tree: one criterion plus optional child and successor rankings.
@@ -365,13 +466,15 @@ impl Ranking {
             .expect("built-in DIRECT_COMPARISON_WITH_GOALS_AWAY_STRATEGY must be valid")
     }
 
-    /// The Bundesliga strategy (overall goal difference first).
+    /// The Bundesliga strategy: points, overall goal difference, goals
+    /// scored, head-to-head results, then overall away goals.
     pub fn goals_difference() -> Self {
         Self::from_strategy(GOALS_DIFFERENCE_STRATEGY)
             .expect("built-in GOALS_DIFFERENCE_STRATEGY must be valid")
     }
 
-    /// The away-goals strategy.
+    /// The away-goals strategy: points, overall goal difference, then overall
+    /// away goals.
     pub fn goals_away() -> Self {
         Self::from_strategy(GOALS_AWAY_STRATEGY)
             .expect("built-in GOALS_AWAY_STRATEGY must be valid")
@@ -446,15 +549,10 @@ impl Ranking {
     /// means a higher rank. We keep that convention to make the mapping from
     /// the reference implementation obvious.
     fn comparison_value(&self, row: &TableRow) -> i64 {
-        match self.criterion {
-            Criterion::Points => -(row.points() as i64),
-            Criterion::GoalsDifference => -(row.goals_difference() as i64),
-            Criterion::GoalsFor => -(row.goals_for() as i64),
-            Criterion::GoalsAway => -(row.goals_away() as i64),
-            Criterion::Wins => -(row.won() as i64),
-            Criterion::AwayWins => -(row.wins_away() as i64),
-            Criterion::Tiebreak => -(row.tiebreak() as i64),
-        }
+        let stats = CriterionStats::from_row(row, true);
+        -stats
+            .value(self.criterion)
+            .expect("table rows always have final goal statistics")
     }
 }
 
@@ -469,20 +567,26 @@ impl FromStr for Ranking {
 /// A named ranking strategy for a competition or a generic rule set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RankingStrategy {
-    /// Head-to-head points, goal difference and goals scored, then the
-    /// overall goal difference and goals scored.
+    /// Points, then head-to-head points, goal difference and goals scored,
+    /// then overall goal difference and goals scored.
     DirectComparison,
-    /// Direct comparison that uses away goals in the head-to-head sub-table.
+    /// Points, then head-to-head points, goal difference and away goals, then
+    /// overall goal difference and goals scored.
     DirectComparisonWithGoalsAway,
-    /// Overall goal difference, then goals scored, then points.
+    /// Points, overall goal difference, goals scored with a head-to-head
+    /// fallback (points, goal difference, goals scored and away goals), then
+    /// overall away goals.
     GoalsDifference,
-    /// Overall away goals, then goal difference and goals scored.
+    /// Points, overall goal difference, then overall away goals.
     GoalsAway,
-    /// UEFA Euro 2024 group stage.
+    /// UEFA Euro 2024 group stage; the same tree as
+    /// [`DirectComparison`](Self::DirectComparison).
     Euro2024,
-    /// Spanish Primera División.
+    /// Spanish Primera División; the same tree as
+    /// [`DirectComparison`](Self::DirectComparison).
     PrimeraDivision,
-    /// German Bundesliga.
+    /// German Bundesliga; the same tree as
+    /// [`GoalsDifference`](Self::GoalsDifference).
     Bundesliga,
     /// The supported part of the UEFA Champions League league phase.
     ChampionsLeagueLeaguePhase,
@@ -826,5 +930,60 @@ mod tests {
                 .ranking(),
             Ranking::champions_league_league_phase()
         );
+    }
+
+    #[test]
+    fn criterion_stats_map_every_criterion() {
+        use crate::team::Team;
+
+        let mut table = Table::new(Ranking::goals_difference());
+        let a: crate::team::SharedTeam = Team::new("A", "Team A").into();
+        let b: crate::team::SharedTeam = Team::new("B", "Team B").into();
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        table.refresh(&[Match::played(None, a, b, 2, 1)]);
+        let row = table.row_by_id("A").unwrap();
+        let stats = CriterionStats::from_row(row, true);
+
+        assert_eq!(
+            stats.value(Criterion::Points),
+            Some(i64::from(row.points()))
+        );
+        assert_eq!(stats.value(Criterion::Wins), Some(i64::from(row.won())));
+        assert_eq!(
+            stats.value(Criterion::AwayWins),
+            Some(i64::from(row.wins_away()))
+        );
+        assert_eq!(
+            stats.value(Criterion::Tiebreak),
+            Some(i64::from(row.tiebreak()))
+        );
+        assert_eq!(
+            stats.value(Criterion::GoalsDifference),
+            Some(i64::from(row.goals_difference()))
+        );
+        assert_eq!(
+            stats.value(Criterion::GoalsFor),
+            Some(i64::from(row.goals_for()))
+        );
+        assert_eq!(
+            stats.value(Criterion::GoalsAway),
+            Some(i64::from(row.goals_away()))
+        );
+
+        let pending = CriterionStats::from_row(row, false);
+        assert_eq!(
+            pending.value(Criterion::Points),
+            Some(i64::from(row.points()))
+        );
+        assert_eq!(pending.value(Criterion::GoalsDifference), None);
+        assert_eq!(pending.value(Criterion::GoalsFor), None);
+        assert_eq!(pending.value(Criterion::GoalsAway), None);
+
+        assert_eq!(
+            stats.points_value(Criterion::Points),
+            Some(i64::from(row.points()))
+        );
+        assert_eq!(stats.points_value(Criterion::GoalsDifference), None);
     }
 }

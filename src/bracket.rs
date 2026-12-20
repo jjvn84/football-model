@@ -203,7 +203,8 @@ impl LegFormat {
         }
     }
 
-    /// Returns a copy with the away-goals rule enabled or disabled.
+    /// Returns a copy with the away-goals rule enabled or disabled for a
+    /// two-legged tie. Single-match ties are unaffected.
     pub fn with_away_goals(mut self, enabled: bool) -> Self {
         if let Self::TwoLegged { away_goals, .. } = &mut self {
             *away_goals = enabled;
@@ -211,7 +212,8 @@ impl LegFormat {
         self
     }
 
-    /// Returns a copy with the specified first-leg host.
+    /// Returns a copy with the specified first-leg host for a two-legged tie.
+    /// Single-match ties are unaffected.
     pub fn with_first_leg_host(mut self, host: Side) -> Self {
         if let Self::TwoLegged { first_leg_host, .. } = &mut self {
             *first_leg_host = host;
@@ -295,6 +297,17 @@ pub enum TieDecision {
     AwayGoals(u8, u8),
     /// A shoot-out broke a level tie: `(home penalties, away penalties)`.
     Penalties(u8, u8),
+}
+
+impl TieDecision {
+    /// Whether the tie's home participant won.
+    fn home_wins(self) -> bool {
+        match self {
+            Self::Aggregate(home, away) => home > away,
+            Self::AwayGoals(home, away) => home > away,
+            Self::Penalties(home, away) => home > away,
+        }
+    }
 }
 
 impl fmt::Display for TieDecision {
@@ -386,7 +399,8 @@ pub enum TieStatus {
     NotStarted,
     /// The first leg is complete; the second leg is still to come.
     AwaitingSecondLeg,
-    /// Both legs are level on aggregate, but no shoot-out has decided the tie.
+    /// Both legs are level after aggregate and any away-goals rule, but no
+    /// shoot-out has decided the tie.
     AwaitingPenalties,
     /// The tie has a winner.
     Decided(TieDecision),
@@ -400,8 +414,9 @@ pub enum TieStatus {
 /// is waiting for its second leg or a shoot-out.
 ///
 /// Legs are validated like [`BracketResults::record_legs`]: each leg must be
-/// played and contain exactly the tie's two teams, and a shoot-out may only be
-/// attached to the second leg.
+/// played, contain exactly the tie's two teams and be hosted by the side
+/// required by the format, and a shoot-out may only be attached to the second
+/// leg.
 ///
 /// ```
 /// use football_model::{
@@ -477,10 +492,7 @@ impl TieProgress {
 
     /// Records or replaces the first leg.
     pub fn record_first(&mut self, leg: Match) -> Result<(), BracketError> {
-        self.validate_leg(&leg, LegIndex::First)?;
-        if leg.penalties().is_some() {
-            return Err(BracketError::AmbiguousPenalties(self.fixture.id().clone()));
-        }
+        validate_leg(self.fixture.id(), &self.fixture, &leg, LegIndex::First)?;
         self.first = Some(leg);
         Ok(())
     }
@@ -495,54 +507,23 @@ impl TieProgress {
                 leg: LegIndex::First,
             });
         }
-        self.validate_leg(&leg, LegIndex::Second)?;
+        validate_leg(self.fixture.id(), &self.fixture, &leg, LegIndex::Second)?;
         self.second = Some(leg);
         Ok(())
     }
 
     /// The tie's current state.
     pub fn status(&self) -> TieStatus {
-        let (Some(first), Some(second)) = (&self.first, &self.second) else {
-            return if self.first.is_some() {
-                TieStatus::AwaitingSecondLeg
-            } else {
-                TieStatus::NotStarted
-            };
+        let Some(first) = &self.first else {
+            return TieStatus::NotStarted;
+        };
+        let Some(second) = &self.second else {
+            return TieStatus::AwaitingSecondLeg;
         };
 
-        let (aggregate_home, aggregate_away) = self.aggregate().expect("both legs are recorded");
-        if aggregate_home != aggregate_away {
-            return TieStatus::Decided(TieDecision::Aggregate(aggregate_home, aggregate_away));
-        }
-
-        let LegFormat::TwoLegged {
-            first_leg_host,
-            away_goals,
-        } = self.fixture.leg_format()
-        else {
-            return TieStatus::AwaitingPenalties;
-        };
-
-        if away_goals {
-            let (home_away, away_away) =
-                away_goals_scored(first, second, &self.fixture, first_leg_host);
-            if home_away != away_away {
-                return TieStatus::Decided(TieDecision::AwayGoals(home_away, away_away));
-            }
-        }
-
-        let Some(penalties) = second.penalties() else {
-            return TieStatus::AwaitingPenalties;
-        };
-        let side = self
-            .fixture
-            .side_of(second.home_team())
-            .expect("recorded leg teams belong to the tie");
-        let (home, away) = side.orient(penalties);
-        if home == away {
-            TieStatus::AwaitingPenalties
-        } else {
-            TieStatus::Decided(TieDecision::Penalties(home, away))
+        match tie_outcome(&self.fixture, first, second) {
+            TieOutcome::Decided(decision) => TieStatus::Decided(decision),
+            TieOutcome::AwaitingPenalties => TieStatus::AwaitingPenalties,
         }
     }
 
@@ -590,13 +571,7 @@ impl TieProgress {
             return None;
         };
 
-        let home_wins = match decision {
-            TieDecision::Aggregate(home, away) => home > away,
-            TieDecision::AwayGoals(home, away) => home > away,
-            TieDecision::Penalties(home, away) => home > away,
-        };
-
-        Some(if home_wins {
+        Some(if decision.home_wins() {
             self.fixture.home_shared()
         } else {
             self.fixture.away_shared()
@@ -618,43 +593,123 @@ impl TieProgress {
         results.record_legs(self.fixture.id().clone(), &self.fixture, first, second)?;
         Ok(true)
     }
+}
 
-    fn validate_leg(&self, leg: &Match, index: LegIndex) -> Result<(), BracketError> {
-        if !leg.is_played() {
-            return Err(BracketError::LegNotPlayed {
-                match_id: self.fixture.id().clone(),
+/// How a completed two-legged tie stands after both legs.
+enum TieOutcome {
+    Decided(TieDecision),
+    AwaitingPenalties,
+}
+
+/// Validates one leg against a two-legged fixture.
+///
+/// Both legs of a tie must be played, contain the tie's two teams exactly once,
+/// follow the configured home/away order, and only the second leg may carry a
+/// shoot-out.
+fn validate_leg(
+    match_id: &BracketMatchId,
+    fixture: &BracketFixture,
+    leg: &Match,
+    index: LegIndex,
+) -> Result<(), BracketError> {
+    if !leg.is_played() {
+        return Err(BracketError::LegNotPlayed {
+            match_id: match_id.clone(),
+            leg: index,
+        });
+    }
+
+    let home_id = leg.home_team().id();
+    let away_id = leg.away_team().id();
+    let fixture_home = fixture.home().id();
+    let fixture_away = fixture.away().id();
+
+    for team in [home_id, away_id] {
+        if team != fixture_home && team != fixture_away {
+            return Err(BracketError::LegTeamMismatch {
+                match_id: match_id.clone(),
                 leg: index,
+                team_id: team.to_owned(),
             });
         }
+    }
 
-        for team in [leg.home_team().id(), leg.away_team().id()] {
-            if team != self.fixture.home().id() && team != self.fixture.away().id() {
-                return Err(BracketError::LegTeamMismatch {
-                    match_id: self.fixture.id().clone(),
-                    leg: index,
-                    team_id: team.to_owned(),
-                });
-            }
+    // Membership alone would accept "A vs A"; a leg must contain both teams.
+    if home_id == away_id {
+        return Err(BracketError::LegTeamMismatch {
+            match_id: match_id.clone(),
+            leg: index,
+            team_id: home_id.to_owned(),
+        });
+    }
+
+    let LegFormat::TwoLegged { first_leg_host, .. } = fixture.leg_format() else {
+        return Err(BracketError::LegFormatMismatch {
+            match_id: match_id.clone(),
+            expected: LegFormat::two_legged(),
+            found: fixture.leg_format(),
+        });
+    };
+    let expected_home = expected_leg_home(fixture, first_leg_host, index);
+    if home_id != expected_home.id() {
+        return Err(BracketError::LegHostMismatch {
+            match_id: match_id.clone(),
+            leg: index,
+            expected_home: expected_home.id().to_owned(),
+            found_home: home_id.to_owned(),
+        });
+    }
+
+    if index == LegIndex::First && leg.penalties().is_some() {
+        return Err(BracketError::PenaltiesOnFirstLeg(match_id.clone()));
+    }
+
+    Ok(())
+}
+
+/// The aggregate score of two played legs, from the tie's home perspective.
+fn aggregate_score(fixture: &BracketFixture, first: &Match, second: &Match) -> (u16, u16) {
+    let (first_home, first_away) = normalise_leg(first, fixture);
+    let (second_home, second_away) = normalise_leg(second, fixture);
+    (
+        u16::from(first_home) + u16::from(second_home),
+        u16::from(first_away) + u16::from(second_away),
+    )
+}
+
+/// Decides a tie from two played legs using aggregate, away goals and penalties.
+fn tie_outcome(fixture: &BracketFixture, first: &Match, second: &Match) -> TieOutcome {
+    let (aggregate_home, aggregate_away) = aggregate_score(fixture, first, second);
+    if aggregate_home != aggregate_away {
+        return TieOutcome::Decided(TieDecision::Aggregate(aggregate_home, aggregate_away));
+    }
+
+    let LegFormat::TwoLegged {
+        first_leg_host,
+        away_goals,
+    } = fixture.leg_format()
+    else {
+        return TieOutcome::AwaitingPenalties;
+    };
+
+    if away_goals {
+        let (home_away, away_away) = away_goals_scored(first, second, fixture, first_leg_host);
+        if home_away != away_away {
+            return TieOutcome::Decided(TieDecision::AwayGoals(home_away, away_away));
         }
+    }
 
-        let LegFormat::TwoLegged { first_leg_host, .. } = self.fixture.leg_format() else {
-            return Err(BracketError::LegFormatMismatch {
-                match_id: self.fixture.id().clone(),
-                expected: LegFormat::two_legged(),
-                found: self.fixture.leg_format(),
-            });
-        };
-        let expected_home = expected_leg_home(&self.fixture, first_leg_host, index);
-        if leg.home_team().id() != expected_home.id() {
-            return Err(BracketError::LegHostMismatch {
-                match_id: self.fixture.id().clone(),
-                leg: index,
-                expected_home: expected_home.id().to_owned(),
-                found_home: leg.home_team().id().to_owned(),
-            });
-        }
-
-        Ok(())
+    let Some(penalties) = second.penalties() else {
+        return TieOutcome::AwaitingPenalties;
+    };
+    let side = fixture
+        .side_of(second.home_team())
+        .expect("recorded leg teams belong to the tie");
+    let (home, away) = side.orient(penalties);
+    if home == away {
+        TieOutcome::AwaitingPenalties
+    } else {
+        TieOutcome::Decided(TieDecision::Penalties(home, away))
     }
 }
 
@@ -874,7 +929,9 @@ impl Bracket {
     /// single-match ties. Matches may be defined in any order; the rebuild
     /// walks the dependency graph so feeders are resolved before the matches
     /// that use their winners or losers. Unplayed matches, draws without a
-    /// shoot-out and ties whose participants cannot be resolved are skipped.
+    /// shoot-out and ties whose participants cannot yet be resolved are
+    /// skipped; structural resolution errors such as
+    /// [`BracketError::SameTeam`] are returned.
     ///
     /// A two-legged tie is reported as
     /// [`BracketError::TwoLeggedTieInSingleMatchResults`]; use
@@ -898,9 +955,7 @@ impl Bracket {
             let Some(Some(score)) = scores.get(id) else {
                 continue;
             };
-            let Ok(resolution) = self.resolve(slots, &results) else {
-                continue;
-            };
+            let resolution = self.resolve(slots, &results)?;
             let Some(fixture) = resolution
                 .fixtures()
                 .iter()
@@ -1458,9 +1513,10 @@ impl BracketResults {
     ///
     /// Replaces any previous result for the same ID. The winner is decided by
     /// aggregate score, then by away goals when the format enables them, then by
-    /// a penalty shoot-out on the second leg. Both legs must be played and
-    /// contain exactly the tie's two teams, and their home sides must follow
-    /// [`Side`]. All validation happens before anything is written.
+    /// a penalty shoot-out on the second leg. Both legs must be played, contain
+    /// exactly the tie's two teams and be hosted by the side required by the
+    /// configured [`LegFormat`]; only the second leg may carry a shoot-out. All
+    /// validation happens before anything is written.
     pub fn record_legs(
         &mut self,
         id: impl Into<BracketMatchId>,
@@ -1469,73 +1525,23 @@ impl BracketResults {
         second: Match,
     ) -> Result<(), BracketError> {
         let id = id.into();
-        let LegFormat::TwoLegged {
-            first_leg_host,
-            away_goals,
-        } = fixture.leg_format()
-        else {
+        if !fixture.is_two_legged() {
             return Err(BracketError::LegFormatMismatch {
                 match_id: id,
                 expected: LegFormat::two_legged(),
-                found: LegFormat::Single,
+                found: fixture.leg_format(),
             });
-        };
-
-        for (leg_index, leg) in [(LegIndex::First, &first), (LegIndex::Second, &second)] {
-            if !leg.is_played() {
-                return Err(BracketError::LegNotPlayed {
-                    match_id: id,
-                    leg: leg_index,
-                });
-            }
-            for team in [leg.home_team().id(), leg.away_team().id()] {
-                if team != fixture.home().id() && team != fixture.away().id() {
-                    return Err(BracketError::LegTeamMismatch {
-                        match_id: id,
-                        leg: leg_index,
-                        team_id: team.to_owned(),
-                    });
-                }
-            }
-            let expected_home = expected_leg_home(fixture, first_leg_host, leg_index);
-            if leg.home_team().id() != expected_home.id() {
-                return Err(BracketError::LegHostMismatch {
-                    match_id: id.clone(),
-                    leg: leg_index,
-                    expected_home: expected_home.id().to_owned(),
-                    found_home: leg.home_team().id().to_owned(),
-                });
-            }
         }
 
-        // A shoot-out can only follow the second leg.
-        if first.penalties().is_some() {
-            return Err(BracketError::AmbiguousPenalties(id));
-        }
+        validate_leg(&id, fixture, &first, LegIndex::First)?;
+        validate_leg(&id, fixture, &second, LegIndex::Second)?;
 
-        let (first_home, first_away) = normalise_leg(&first, fixture);
-        let (second_home, second_away) = normalise_leg(&second, fixture);
-        let aggregate_home = u16::from(first_home) + u16::from(second_home);
-        let aggregate_away = u16::from(first_away) + u16::from(second_away);
-
-        let (decision, home_wins) = if aggregate_home != aggregate_away {
-            (
-                TieDecision::Aggregate(aggregate_home, aggregate_away),
-                aggregate_home > aggregate_away,
-            )
-        } else if away_goals {
-            let (home_away_goals, away_away_goals) =
-                away_goals_scored(&first, &second, fixture, first_leg_host);
-            if home_away_goals != away_away_goals {
-                (
-                    TieDecision::AwayGoals(home_away_goals, away_away_goals),
-                    home_away_goals > away_away_goals,
-                )
-            } else {
-                Self::penalty_decision(&id, fixture, &first, &second)?
+        let aggregate = aggregate_score(fixture, &first, &second);
+        let (decision, home_wins) = match tie_outcome(fixture, &first, &second) {
+            TieOutcome::Decided(decision) => (decision, decision.home_wins()),
+            TieOutcome::AwaitingPenalties => {
+                return Err(BracketError::TieHasNoWinner(id));
             }
-        } else {
-            Self::penalty_decision(&id, fixture, &first, &second)?
         };
 
         let outcome = if home_wins {
@@ -1547,33 +1553,11 @@ impl BracketResults {
             first,
             second,
             decision,
-            aggregate: (aggregate_home, aggregate_away),
+            aggregate,
         };
         self.results
             .insert(id, RecordedResult::two_legged(outcome, legs));
         Ok(())
-    }
-
-    fn penalty_decision(
-        id: &BracketMatchId,
-        fixture: &BracketFixture,
-        first: &Match,
-        second: &Match,
-    ) -> Result<(TieDecision, bool), BracketError> {
-        if first.penalties().is_some() {
-            return Err(BracketError::AmbiguousPenalties(id.clone()));
-        }
-        let Some(penalties) = second.penalties() else {
-            return Err(BracketError::TieHasNoWinner(id.clone()));
-        };
-        let side = fixture
-            .side_of(second.home_team())
-            .expect("recorded leg teams belong to the tie");
-        let (home, away) = side.orient(penalties);
-        if home == away {
-            return Err(BracketError::TieHasNoWinner(id.clone()));
-        }
-        Ok((TieDecision::Penalties(home, away), home > away))
     }
 
     /// The recorded legs of a tie, if any.
@@ -1667,7 +1651,11 @@ impl BracketFixture {
         matches!(self.leg_format, LegFormat::TwoLegged { .. })
     }
 
-    /// Converts the resolved pairing into an unplayed [`Match`].
+    /// Converts the resolved pairing into an unplayed [`Match`] using the
+    /// fixture's home/away order.
+    ///
+    /// For a two-legged tie this ignores the configured first-leg host; use
+    /// [`to_legs`](BracketFixture::to_legs) to get the legs in playing order.
     pub fn to_match(&self, date: Option<MatchDate>) -> Match {
         self.leg(date, Side::Home)
     }
@@ -1675,7 +1663,7 @@ impl BracketFixture {
     /// The two legs in playing order, as unplayed matches.
     ///
     /// For a single-match tie both entries use the fixture's home/away order.
-    /// For a two-legged tie the first leg's venue follows the configured
+    /// For a two-legged tie the first leg's home side follows the configured
     /// [`Side`] and the second leg is reversed.
     pub fn to_legs(
         &self,
@@ -1755,7 +1743,8 @@ pub enum BracketError {
         /// The missing leg.
         leg: LegIndex,
     },
-    /// A leg contains a team that is not a participant of the tie.
+    /// A leg contains a team that is not a participant of the tie, or names the
+    /// same team on both sides.
     LegTeamMismatch {
         /// The affected bracket match.
         match_id: BracketMatchId,
@@ -1786,8 +1775,9 @@ pub enum BracketError {
     },
     /// A two-legged tie was passed to single-match result resolution.
     TwoLeggedTieInSingleMatchResults(BracketMatchId),
-    /// Both legs carry a penalty shoot-out, so the shoot-out is ambiguous.
-    AmbiguousPenalties(BracketMatchId),
+    /// The first leg carries a penalty shoot-out; only the second leg may have
+    /// one.
+    PenaltiesOnFirstLeg(BracketMatchId),
     /// The tie is level on aggregate and away goals and has no shoot-out winner.
     TieHasNoWinner(BracketMatchId),
 }
@@ -1843,9 +1833,9 @@ impl fmt::Display for BracketError {
                 f,
                 "bracket match \"{id}\" is two-legged; use Bracket::resolve_leg_results instead of Bracket::resolve_results"
             ),
-            Self::AmbiguousPenalties(id) => write!(
+            Self::PenaltiesOnFirstLeg(id) => write!(
                 f,
-                "both legs of bracket match \"{id}\" carry a penalty shoot-out"
+                "the first leg of bracket match \"{id}\" carries a penalty shoot-out; only the second leg may have one"
             ),
             Self::TieHasNoWinner(id) => write!(
                 f,
@@ -2743,7 +2733,7 @@ mod tests {
         assert!(matches!(
             progress
                 .record_first(Match::played(None, team("A"), team("B"), 1, 0).with_penalties(4, 3)),
-            Err(BracketError::AmbiguousPenalties(_))
+            Err(BracketError::PenaltiesOnFirstLeg(_))
         ));
         assert!(matches!(
             progress.record_first(Match::played(None, team("A"), team("C"), 1, 0)),
@@ -2927,7 +2917,7 @@ mod tests {
 
         assert_eq!(
             error,
-            BracketError::AmbiguousPenalties(BracketMatchId::new("TIE"))
+            BracketError::PenaltiesOnFirstLeg(BracketMatchId::new("TIE"))
         );
     }
 
@@ -3000,5 +2990,83 @@ mod tests {
             Some(TieDecision::Aggregate(2, 1))
         );
         assert!(results.has_legs(&BracketMatchId::new("TIE")));
+    }
+
+    #[test]
+    fn resolve_results_reports_a_same_team_match() {
+        let bracket = Bracket::new().with_match(BracketMatch::new(
+            "M1",
+            Participant::slot("S"),
+            Participant::slot("S"),
+        ));
+        let slots = SlotAssignments::new().with_slot("S", team("A"));
+        let mut scores = HashMap::new();
+        scores.insert(BracketMatchId::new("M1"), Some((1, 0)));
+
+        let error = bracket
+            .resolve_results(&slots, &scores, &HashMap::new())
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::SameTeam {
+                match_id: BracketMatchId::new("M1"),
+                team_id: "A".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn record_legs_rejects_a_leg_with_the_same_team_on_both_sides() {
+        let fixture = two_legged_fixture(LegFormat::two_legged());
+        let mut results = BracketResults::new();
+
+        let error = results
+            .record_legs(
+                "TIE",
+                &fixture,
+                Match::played(None, team("A"), team("A"), 1, 0),
+                Match::played(None, team("B"), team("A"), 0, 0),
+            )
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::LegTeamMismatch {
+                match_id: BracketMatchId::new("TIE"),
+                leg: LegIndex::First,
+                team_id: "A".to_owned(),
+            }
+        );
+        assert!(results.is_empty());
+    }
+
+    #[test]
+    fn tie_progress_rejects_a_leg_with_the_same_team_on_both_sides() {
+        let fixture = two_legged_fixture(LegFormat::two_legged());
+        let mut progress = TieProgress::new(&fixture).unwrap();
+
+        let error = progress
+            .record_first(Match::played(None, team("A"), team("A"), 1, 0))
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            BracketError::LegTeamMismatch {
+                match_id: BracketMatchId::new("TIE"),
+                leg: LegIndex::First,
+                team_id: "A".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn first_leg_penalty_error_describes_the_first_leg() {
+        let error = BracketError::PenaltiesOnFirstLeg(BracketMatchId::new("TIE"));
+
+        assert_eq!(
+            error.to_string(),
+            "the first leg of bracket match \"TIE\" carries a penalty shoot-out; only the second leg may have one"
+        );
     }
 }
