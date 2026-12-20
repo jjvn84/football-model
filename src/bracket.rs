@@ -238,6 +238,54 @@ impl fmt::Display for LegIndex {
     }
 }
 
+/// Identifies an entry passed to [`Bracket::resolve_leg_results`].
+///
+/// A key without a leg addresses a single-match result. Keys for a two-legged
+/// tie address either its first or second leg.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LegKey {
+    match_id: BracketMatchId,
+    leg: Option<LegIndex>,
+}
+
+impl LegKey {
+    /// Creates a key for a single-match result.
+    pub fn single(match_id: impl Into<BracketMatchId>) -> Self {
+        Self {
+            match_id: match_id.into(),
+            leg: None,
+        }
+    }
+
+    /// Creates a key for one leg of a two-legged tie.
+    pub fn leg(match_id: impl Into<BracketMatchId>, leg: LegIndex) -> Self {
+        Self {
+            match_id: match_id.into(),
+            leg: Some(leg),
+        }
+    }
+
+    /// Creates a key for the first leg of a two-legged tie.
+    pub fn first(match_id: impl Into<BracketMatchId>) -> Self {
+        Self::leg(match_id, LegIndex::First)
+    }
+
+    /// Creates a key for the second leg of a two-legged tie.
+    pub fn second(match_id: impl Into<BracketMatchId>) -> Self {
+        Self::leg(match_id, LegIndex::Second)
+    }
+
+    /// The bracket match ID.
+    pub fn match_id(&self) -> &BracketMatchId {
+        &self.match_id
+    }
+
+    /// The leg addressed by this key, or `None` for a single-match result.
+    pub fn leg_index(&self) -> Option<LegIndex> {
+        self.leg
+    }
+}
+
 /// How a two-legged tie was decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TieDecision {
@@ -822,11 +870,11 @@ impl Bracket {
 
     /// Rebuilds recorded outcomes from per-match score and penalty maps.
     ///
-    /// This method is for single-match ties. Matches may be defined in any
-    /// order; the rebuild walks the dependency graph so feeders are resolved
-    /// before the matches that use their winners or losers. Unplayed matches,
-    /// draws without a shoot-out and ties whose participants cannot be resolved
-    /// are skipped.
+    /// Both maps are keyed by bracket match IDs. This method is for
+    /// single-match ties. Matches may be defined in any order; the rebuild
+    /// walks the dependency graph so feeders are resolved before the matches
+    /// that use their winners or losers. Unplayed matches, draws without a
+    /// shoot-out and ties whose participants cannot be resolved are skipped.
     ///
     /// A two-legged tie is reported as
     /// [`BracketError::TwoLeggedTieInSingleMatchResults`]; use
@@ -835,8 +883,8 @@ impl Bracket {
     pub fn resolve_results(
         &self,
         slots: &SlotAssignments,
-        scores: &HashMap<String, Option<(u8, u8)>>,
-        penalties: &HashMap<String, Option<(u8, u8)>>,
+        scores: &HashMap<BracketMatchId, Option<(u8, u8)>>,
+        penalties: &HashMap<BracketMatchId, Option<(u8, u8)>>,
     ) -> Result<BracketResults, BracketError> {
         let mut results = BracketResults::new();
 
@@ -846,7 +894,7 @@ impl Bracket {
                     definition.id().clone(),
                 ));
             }
-            let id = definition.id().as_str();
+            let id = definition.id();
             let Some(Some(score)) = scores.get(id) else {
                 continue;
             };
@@ -856,7 +904,7 @@ impl Bracket {
             let Some(fixture) = resolution
                 .fixtures()
                 .iter()
-                .find(|fixture| fixture.id().as_str() == id)
+                .find(|fixture| fixture.id() == id)
             else {
                 continue;
             };
@@ -882,11 +930,11 @@ impl Bracket {
     /// Rebuilds recorded outcomes from per-leg scores and shoot-outs.
     ///
     /// Unlike [`Bracket::resolve_results`], this understands two-legged ties.
-    /// Results are keyed by `"{match_id}:{leg}"`, with legs numbered from `1`;
-    /// single-match ties also accept the bare `"{match_id}"` key. Scores in
-    /// [`LegResult`] are written from the tie's home participant's perspective,
-    /// so the same stored result works regardless of which side hosts the first
-    /// leg.
+    /// Results are keyed by [`LegKey`]: use [`LegKey::first`] and
+    /// [`LegKey::second`] for a two-legged tie. A single-match tie accepts
+    /// either [`LegKey::single`] or [`LegKey::first`]. Scores in [`LegResult`]
+    /// are written from the tie's home participant's perspective, so the same
+    /// stored result works regardless of which side hosts the first leg.
     ///
     /// Matches may be defined in any order; the rebuild walks the dependency
     /// graph so feeders are resolved before the matches that use their winners
@@ -897,26 +945,27 @@ impl Bracket {
     pub fn resolve_leg_results(
         &self,
         slots: &SlotAssignments,
-        legs: &HashMap<String, LegResult>,
+        legs: &HashMap<LegKey, LegResult>,
     ) -> Result<BracketResults, BracketError> {
         let mut results = BracketResults::new();
 
         for definition in self.ordered_matches()? {
-            let id = definition.id().as_str();
+            let id = definition.id();
             let resolution = self.resolve(slots, &results)?;
             let Some(fixture) = resolution
                 .fixtures()
                 .iter()
-                .find(|fixture| fixture.id().as_str() == id)
+                .find(|fixture| fixture.id() == id)
             else {
                 continue;
             };
 
             match fixture.leg_format() {
                 LegFormat::TwoLegged { first_leg_host, .. } => {
-                    let (Some(first), Some(second)) =
-                        (legs.get(&format!("{id}:1")), legs.get(&format!("{id}:2")))
-                    else {
+                    let (Some(first), Some(second)) = (
+                        legs.get(&LegKey::first(fixture.id())),
+                        legs.get(&LegKey::second(fixture.id())),
+                    ) else {
                         continue;
                     };
 
@@ -933,7 +982,10 @@ impl Bracket {
                     }
                 }
                 LegFormat::Single => {
-                    let Some(result) = legs.get(id).or_else(|| legs.get(&format!("{id}:1"))) else {
+                    let result = legs
+                        .get(&LegKey::single(fixture.id()))
+                        .or_else(|| legs.get(&LegKey::first(fixture.id())));
+                    let Some(result) = result else {
                         continue;
                     };
                     let played = build_leg(fixture, *result, Side::Home);
@@ -1295,11 +1347,49 @@ impl BracketOutcome {
     }
 }
 
-/// The recorded outcomes of bracket matches.
+/// A recorded bracket result: the routing outcome plus optional two-legged detail.
+#[derive(Debug, Clone)]
+struct RecordedResult {
+    outcome: BracketOutcome,
+    legs: Option<TieLegs>,
+}
+
+impl RecordedResult {
+    fn single(outcome: BracketOutcome) -> Self {
+        Self {
+            outcome,
+            legs: None,
+        }
+    }
+
+    fn two_legged(outcome: BracketOutcome, legs: TieLegs) -> Self {
+        Self {
+            outcome,
+            legs: Some(legs),
+        }
+    }
+
+    fn outcome(&self) -> &BracketOutcome {
+        &self.outcome
+    }
+
+    fn legs(&self) -> Option<&TieLegs> {
+        self.legs.as_ref()
+    }
+
+    fn decision(&self) -> Option<TieDecision> {
+        self.legs.as_ref().map(|legs| legs.decision)
+    }
+
+    fn into_outcome(self) -> BracketOutcome {
+        self.outcome
+    }
+}
+
+/// The recorded results of bracket matches.
 #[derive(Debug, Clone, Default)]
 pub struct BracketResults {
-    outcomes: HashMap<BracketMatchId, BracketOutcome>,
-    legs: HashMap<BracketMatchId, TieLegs>,
+    results: HashMap<BracketMatchId, RecordedResult>,
 }
 
 impl BracketResults {
@@ -1309,15 +1399,21 @@ impl BracketResults {
     }
 
     /// Records an outcome, returning the previous outcome if any.
+    ///
+    /// Replaces any previous result for the same ID, including recorded legs.
     pub fn insert(
         &mut self,
         id: impl Into<BracketMatchId>,
         outcome: BracketOutcome,
     ) -> Option<BracketOutcome> {
-        self.outcomes.insert(id.into(), outcome)
+        self.results
+            .insert(id.into(), RecordedResult::single(outcome))
+            .map(RecordedResult::into_outcome)
     }
 
     /// Records the outcome of a played match.
+    ///
+    /// Replaces any previous result for the same ID, including recorded legs.
     ///
     /// Returns [`BracketError::MatchNotPlayed`] if the match has no score and
     /// [`BracketError::MatchHasNoWinner`] if it is a draw without penalties.
@@ -1334,37 +1430,37 @@ impl BracketResults {
 
         let outcome = BracketOutcome::from_match(fixture)
             .ok_or_else(|| BracketError::MatchHasNoWinner(id.clone()))?;
-        self.outcomes.insert(id, outcome);
+        self.results.insert(id, RecordedResult::single(outcome));
         Ok(())
     }
 
     /// The outcome recorded for a bracket match, if any.
     pub fn get(&self, id: &BracketMatchId) -> Option<&BracketOutcome> {
-        self.outcomes.get(id)
+        self.results.get(id).map(RecordedResult::outcome)
     }
 
     /// Whether a result has been recorded for a bracket match.
     pub fn contains(&self, id: &BracketMatchId) -> bool {
-        self.outcomes.contains_key(id)
+        self.results.contains_key(id)
     }
 
     /// The number of recorded outcomes.
     pub fn len(&self) -> usize {
-        self.outcomes.len()
+        self.results.len()
     }
 
     /// Whether no outcomes have been recorded.
     pub fn is_empty(&self) -> bool {
-        self.outcomes.is_empty()
+        self.results.is_empty()
     }
 
     /// Records both legs of a two-legged tie and derives its outcome.
     ///
-    /// The winner is decided by aggregate score, then by away goals when the
-    /// format enables them, then by a penalty shoot-out on the second leg.
-    /// Both legs must be played and contain exactly the tie's two teams, and
-    /// their home sides must follow [`Side`]. All validation happens
-    /// before anything is written.
+    /// Replaces any previous result for the same ID. The winner is decided by
+    /// aggregate score, then by away goals when the format enables them, then by
+    /// a penalty shoot-out on the second leg. Both legs must be played and
+    /// contain exactly the tie's two teams, and their home sides must follow
+    /// [`Side`]. All validation happens before anything is written.
     pub fn record_legs(
         &mut self,
         id: impl Into<BracketMatchId>,
@@ -1447,16 +1543,14 @@ impl BracketResults {
         } else {
             BracketOutcome::new(fixture.away_shared().clone(), fixture.home_shared().clone())
         };
-        self.outcomes.insert(id.clone(), outcome);
-        self.legs.insert(
-            id,
-            TieLegs {
-                first,
-                second,
-                decision,
-                aggregate: (aggregate_home, aggregate_away),
-            },
-        );
+        let legs = TieLegs {
+            first,
+            second,
+            decision,
+            aggregate: (aggregate_home, aggregate_away),
+        };
+        self.results
+            .insert(id, RecordedResult::two_legged(outcome, legs));
         Ok(())
     }
 
@@ -1484,17 +1578,17 @@ impl BracketResults {
 
     /// The recorded legs of a tie, if any.
     pub fn legs(&self, id: &BracketMatchId) -> Option<&TieLegs> {
-        self.legs.get(id)
+        self.results.get(id).and_then(RecordedResult::legs)
     }
 
     /// How a recorded two-legged tie was decided, if any.
     pub fn decision(&self, id: &BracketMatchId) -> Option<TieDecision> {
-        self.legs.get(id).map(|legs| legs.decision)
+        self.results.get(id).and_then(RecordedResult::decision)
     }
 
     /// Whether both legs of a tie have been recorded.
     pub fn has_legs(&self, id: &BracketMatchId) -> bool {
-        self.legs.contains_key(id)
+        self.legs(id).is_some()
     }
 }
 
@@ -2165,6 +2259,35 @@ mod tests {
     }
 
     #[test]
+    fn recording_a_single_outcome_replaces_recorded_legs() {
+        let fixture = two_legged_fixture(LegFormat::two_legged());
+        let mut results = BracketResults::new();
+
+        results
+            .record_legs(
+                "TIE",
+                &fixture,
+                Match::played(None, team("A"), team("B"), 2, 0),
+                Match::played(None, team("B"), team("A"), 0, 1),
+            )
+            .unwrap();
+        assert!(results.has_legs(&BracketMatchId::new("TIE")));
+
+        results.insert("TIE", BracketOutcome::new(team("B"), team("A")));
+
+        assert!(!results.has_legs(&BracketMatchId::new("TIE")));
+        assert_eq!(results.decision(&BracketMatchId::new("TIE")), None);
+        assert_eq!(
+            results
+                .get(&BracketMatchId::new("TIE"))
+                .unwrap()
+                .winner()
+                .id(),
+            "B"
+        );
+    }
+
+    #[test]
     fn away_goals_break_a_level_aggregate() {
         let format = LegFormat::two_legged().with_away_goals(true);
         let fixture = two_legged_fixture(format);
@@ -2367,14 +2490,14 @@ mod tests {
             ));
 
         let mut legs = HashMap::new();
-        legs.insert("SF1:1".to_owned(), LegResult::new((2, 0)));
-        legs.insert("SF1:2".to_owned(), LegResult::new((0, 1)));
-        legs.insert("SF2:1".to_owned(), LegResult::new((1, 1)));
+        legs.insert(LegKey::first("SF1"), LegResult::new((2, 0)));
+        legs.insert(LegKey::second("SF1"), LegResult::new((0, 1)));
+        legs.insert(LegKey::first("SF2"), LegResult::new((1, 1)));
         legs.insert(
-            "SF2:2".to_owned(),
+            LegKey::second("SF2"),
             LegResult::new((2, 2)).with_penalties((4, 3)),
         );
-        legs.insert("FINAL".to_owned(), LegResult::new((1, 0)));
+        legs.insert(LegKey::single("FINAL"), LegResult::new((1, 0)));
 
         let results = bracket
             .resolve_leg_results(&SlotAssignments::new(), &legs)
@@ -2428,8 +2551,8 @@ mod tests {
         );
 
         let mut legs = HashMap::new();
-        legs.insert("TIE:1".to_owned(), LegResult::new((1, 0)));
-        legs.insert("TIE:2".to_owned(), LegResult::new((0, 2)));
+        legs.insert(LegKey::first("TIE"), LegResult::new((1, 0)));
+        legs.insert(LegKey::second("TIE"), LegResult::new((0, 2)));
 
         let results = bracket
             .resolve_leg_results(&SlotAssignments::new(), &legs)
@@ -2463,7 +2586,7 @@ mod tests {
         );
 
         let mut legs = HashMap::new();
-        legs.insert("TIE:1".to_owned(), LegResult::new((1, 0)));
+        legs.insert(LegKey::first("TIE"), LegResult::new((1, 0)));
         assert!(
             bracket
                 .resolve_leg_results(&SlotAssignments::new(), &legs)
@@ -2472,7 +2595,7 @@ mod tests {
             "one played leg cannot decide the tie"
         );
 
-        legs.insert("TIE:2".to_owned(), LegResult::new((0, 1)));
+        legs.insert(LegKey::second("TIE"), LegResult::new((0, 1)));
         assert!(
             bracket
                 .resolve_leg_results(&SlotAssignments::new(), &legs)
@@ -2490,13 +2613,13 @@ mod tests {
             Participant::team(team("B")),
         ));
 
-        for key in ["FINAL", "FINAL:1"] {
+        for key in [LegKey::single("FINAL"), LegKey::first("FINAL")] {
             let mut legs = HashMap::new();
-            legs.insert(key.to_owned(), LegResult::new((1, 0)));
+            legs.insert(key.clone(), LegResult::new((1, 0)));
             let results = bracket
                 .resolve_leg_results(&SlotAssignments::new(), &legs)
                 .unwrap();
-            assert_eq!(results.len(), 1, "key {key}");
+            assert_eq!(results.len(), 1, "key {key:?}");
             assert_eq!(
                 results
                     .get(&BracketMatchId::new("FINAL"))
@@ -2504,7 +2627,7 @@ mod tests {
                     .winner()
                     .id(),
                 "A",
-                "key {key}"
+                "key {key:?}"
             );
         }
     }
@@ -2652,9 +2775,9 @@ mod tests {
             ));
 
         let mut scores = HashMap::new();
-        scores.insert("SF1".to_owned(), Some((1, 0)));
-        scores.insert("SF2".to_owned(), Some((2, 0)));
-        scores.insert("FINAL".to_owned(), Some((1, 0)));
+        scores.insert(BracketMatchId::new("SF1"), Some((1, 0)));
+        scores.insert(BracketMatchId::new("SF2"), Some((2, 0)));
+        scores.insert(BracketMatchId::new("FINAL"), Some((1, 0)));
 
         let results = bracket
             .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
@@ -2691,9 +2814,9 @@ mod tests {
             ));
 
         let mut scores = HashMap::new();
-        scores.insert("SF1".to_owned(), Some((1, 0)));
-        scores.insert("SF2".to_owned(), Some((2, 0)));
-        scores.insert("THIRD".to_owned(), Some((1, 0)));
+        scores.insert(BracketMatchId::new("SF1"), Some((1, 0)));
+        scores.insert(BracketMatchId::new("SF2"), Some((2, 0)));
+        scores.insert(BracketMatchId::new("THIRD"), Some((1, 0)));
 
         let results = bracket
             .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
@@ -2735,11 +2858,11 @@ mod tests {
             );
 
         let mut legs = HashMap::new();
-        legs.insert("SF1:1".to_owned(), LegResult::new((2, 0)));
-        legs.insert("SF1:2".to_owned(), LegResult::new((0, 1)));
-        legs.insert("SF2:1".to_owned(), LegResult::new((2, 0)));
-        legs.insert("SF2:2".to_owned(), LegResult::new((0, 1)));
-        legs.insert("FINAL".to_owned(), LegResult::new((1, 0)));
+        legs.insert(LegKey::first("SF1"), LegResult::new((2, 0)));
+        legs.insert(LegKey::second("SF1"), LegResult::new((0, 1)));
+        legs.insert(LegKey::first("SF2"), LegResult::new((2, 0)));
+        legs.insert(LegKey::second("SF2"), LegResult::new((0, 1)));
+        legs.insert(LegKey::single("FINAL"), LegResult::new((1, 0)));
 
         let results = bracket
             .resolve_leg_results(&SlotAssignments::new(), &legs)
@@ -2768,7 +2891,7 @@ mod tests {
         );
 
         let mut scores = HashMap::new();
-        scores.insert("TIE".to_owned(), Some((1, 0)));
+        scores.insert(BracketMatchId::new("TIE"), Some((1, 0)));
 
         let error = bracket
             .resolve_results(&SlotAssignments::new(), &scores, &HashMap::new())
@@ -2793,10 +2916,10 @@ mod tests {
 
         let mut legs = HashMap::new();
         legs.insert(
-            "TIE:1".to_owned(),
+            LegKey::first("TIE"),
             LegResult::new((1, 1)).with_penalties((4, 3)),
         );
-        legs.insert("TIE:2".to_owned(), LegResult::new((0, 0)));
+        legs.insert(LegKey::second("TIE"), LegResult::new((0, 0)));
 
         let error = bracket
             .resolve_leg_results(&SlotAssignments::new(), &legs)

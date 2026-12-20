@@ -328,12 +328,13 @@ away goals, then a penalty shoot-out on the second leg. It inserts a normal
 own explanation via `Display`.
 
 `Bracket::resolve_results` rebuilds single-match outcomes from score and penalty
-maps; it walks the dependency graph, so matches may be defined in any order.
-`Bracket::resolve_leg_results` handles mixed brackets: it accepts per-leg
-`LegResult` values keyed by `"{match_id}:{leg}"` (and bare match IDs for single
-matches) and applies the same aggregate, away goals and shoot-out rules through
-`record_legs`. A two-legged tie passed to `resolve_results` is reported as an
-error pointing at `resolve_leg_results`.
+maps keyed by `BracketMatchId`; it walks the dependency graph, so matches may
+be defined in any order. `Bracket::resolve_leg_results` handles mixed brackets:
+it accepts per-leg `LegResult` values keyed by `LegKey` (`LegKey::single` for a
+single match, or `LegKey::first` / `LegKey::second` for a two-legged tie) and
+applies the same aggregate, away goals and shoot-out rules through `record_legs`.
+A two-legged tie passed to `resolve_results` is reported as an error pointing at
+`resolve_leg_results`.
 
 For a live or editable tie, `TieProgress` accepts one leg at a time before the
 tie is complete. `status()` reports `NotStarted`, `AwaitingSecondLeg`,

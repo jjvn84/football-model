@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pending matches never speculate about goal margins.
 - `BoundsKind` is `#[non_exhaustive]` so new variants can be added without a
   breaking change.
+- `BracketResults` now stores each outcome together with its optional
+  two-legged details; replacing a result with `insert` or `record` clears any
+  previously recorded legs.
+- `Bracket::resolve_results` now takes score and penalty maps keyed by
+  `BracketMatchId`, and `Bracket::resolve_leg_results` takes a map keyed by the
+  new `LegKey` instead of composite `"{match_id}:{leg}"` strings.
 - `TeamQualification::is_guaranteed` and `is_possible` now take `&SlotId`
   instead of `&str`.
 - `PositionBounds` is now a plain value type; `PositionBounds::calculate` is no

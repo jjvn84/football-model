@@ -110,8 +110,8 @@ pub mod team;
 
 pub use bracket::{
     AllocationError, Bracket, BracketError, BracketFixture, BracketMatch, BracketMatchId,
-    BracketOutcome, BracketResolution, BracketResults, LegFormat, LegIndex, LegResult, Participant,
-    SlotAllocation, SlotAssignments, TieDecision, TieLegs, TieProgress, TieStatus,
+    BracketOutcome, BracketResolution, BracketResults, LegFormat, LegIndex, LegKey, LegResult,
+    Participant, SlotAllocation, SlotAssignments, TieDecision, TieLegs, TieProgress, TieStatus,
 };
 pub use fixture::{Match, MatchDate, MatchResult, Side};
 pub use group::{CrossTableError, Group, GroupRenderOptions};
