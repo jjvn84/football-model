@@ -396,17 +396,20 @@ supplied from the published allocation.
 
 ## Development
 
-The project has a Nix flake with Rust, rustfmt, clippy and rust-analyzer for
-Linux and macOS (x86_64 and aarch64). It also exposes a package build and a
-`nix fmt` formatter:
+Contributions are welcome. Run the standard checks with Cargo:
 
 ```sh
-nix develop --command cargo test
-nix develop --command cargo clippy --all-targets -- -D warnings
-nix develop --command cargo fmt --all -- --check
-nix build
-nix fmt
+cargo test --all-targets
+cargo test --doc
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
+
+The repository's
+[CONTRIBUTING.md](https://github.com/jjvn84/football-model/blob/master/CONTRIBUTING.md)
+describes the Nix-based development environment and other contributor
+details.
 
 The test suite includes the Euro 2012 groups and the 2006/07 Primera División
 cross-table from the Java project's sample data, including the cases where

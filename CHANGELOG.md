@@ -101,6 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rather than a two-legged tie's first-leg host.
 - Made the `BestThirdRules` README example self-contained by defining its
   `tables` input and added a "Possible uses" section to the README.
+- Moved Nix development setup instructions to the repository-only
+  `CONTRIBUTING.md` and kept the README's development checks Cargo-based.
 - Synchronised ranking-strategy, qualification, position-bound, and bracket
   leg-validation documentation with the implemented behaviour.
 
