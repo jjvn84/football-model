@@ -351,8 +351,8 @@ impl PositionBounds {
     pub(crate) fn calculate(table: &Table, matches: &[Match], team_id: &str) -> Option<Self> {
         let row = table.row_by_id(team_id)?;
 
-        let min_points = row.points();
-        let max_points = min_points + 3 * remaining_matches(matches, team_id);
+        let min_points = i64::from(row.total_points());
+        let max_points = min_points + 3 * i64::from(remaining_matches(matches, team_id));
 
         let mut best = 1usize;
         let mut worst = 1usize;
@@ -362,9 +362,11 @@ impl PositionBounds {
                 continue;
             }
 
-            let rival_max = rival.points() + 3 * remaining_matches(matches, rival.team().id());
+            let rival_points = i64::from(rival.total_points());
+            let rival_max =
+                rival_points + 3 * i64::from(remaining_matches(matches, rival.team().id()));
 
-            if rival.points() > max_points {
+            if rival_points > max_points {
                 best += 1;
             }
             if rival_max >= min_points {
@@ -1535,6 +1537,41 @@ mod tests {
 
         assert_eq!((a.best(), a.worst()), (1, 2));
         assert_eq!((c.best(), c.worst()), (3, 4));
+    }
+
+    #[test]
+    fn points_offset_applies_to_ranking_and_pending_bounds() {
+        let a = team("A");
+        let b = team("B");
+        let mut table = Table::new(Ranking::goals_difference());
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        let matches = [Match::played(None, a.clone(), b.clone(), 1, 0)];
+        table.refresh(&matches);
+        table.set_points_offset("A", -3).unwrap();
+        table.refresh(&matches);
+
+        assert_eq!(table.row_by_id("A").unwrap().total_points(), 0);
+        assert_eq!(table.row_by_id("B").unwrap().total_points(), 0);
+        assert_eq!(table.rows()[0].team().id(), "A");
+
+        let rules = QualificationRules::new().slot("CL", "Champions League", 1..=1);
+        let completed = rules.qualify_table(&table, &matches);
+        let completed_a = completed.iter().find(|team| team.team_id() == "A").unwrap();
+        assert!(completed_a.is_guaranteed(&SlotId::new("CL")));
+
+        let pending_matches = [Match::unplayed(None, a, b)];
+        table.refresh(&pending_matches);
+        let pending = rules.qualify_table(&table, &pending_matches);
+        let pending_a = pending.iter().find(|team| team.team_id() == "A").unwrap();
+        assert_eq!(
+            (
+                pending_a.best_position(),
+                pending_a.worst_position(),
+                pending_a.bounds_kind()
+            ),
+            (1, 2, BoundsKind::ExactPoints)
+        );
     }
 
     #[test]

@@ -153,6 +153,16 @@ impl Group {
         self.table.refresh(&self.matches);
     }
 
+    /// Sets a team's points offset and recalculates the table.
+    ///
+    /// The offset is added to points earned from matches; use negative values
+    /// for deductions. It persists across result changes and refreshes.
+    pub fn set_points_offset(&mut self, team_id: &str, offset: i32) -> Result<(), TableError> {
+        self.table.set_points_offset(team_id, offset)?;
+        self.table.refresh(&self.matches);
+        Ok(())
+    }
+
     /// Sets a team's manual tie-breaker value and recalculates the table.
     pub fn set_tiebreak(&mut self, team_id: &str, value: i32) -> Result<(), TableError> {
         self.table.set_tiebreak(team_id, value)?;
@@ -576,6 +586,33 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, TableError::AwayTeamNotFound("B".to_owned()));
+    }
+
+    #[test]
+    fn set_points_offset_updates_table_and_survives_result_changes() {
+        let mut group = Group::new("test", "Test", Ranking::goals_difference());
+        let a = group.add_team(Team::new("A", "A"));
+        let b = group.add_team(Team::new("B", "B"));
+        group.add_match(Match::unplayed(None, a, b)).unwrap();
+
+        group.set_points_offset("A", -3).unwrap();
+        assert_eq!(group.table().row_by_id("A").unwrap().total_points(), -3);
+
+        group.set_result("A", "B", Some((2, 0))).unwrap();
+        let row_a = group.table().row_by_id("A").unwrap();
+        assert_eq!(row_a.points(), 3);
+        assert_eq!(row_a.total_points(), 0);
+        assert_eq!(row_a.points_offset(), -3);
+
+        group.clear_results();
+        assert_eq!(group.table().row_by_id("A").unwrap().total_points(), -3);
+
+        group.set_points_offset("A", 0).unwrap();
+        assert_eq!(group.table().row_by_id("A").unwrap().total_points(), 0);
+        assert_eq!(
+            group.set_points_offset("C", -3).unwrap_err(),
+            TableError::TeamNotFound("C".to_owned())
+        );
     }
 
     #[test]

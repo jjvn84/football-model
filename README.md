@@ -114,6 +114,20 @@ as `pairing_id()`. A competition can set its own schedule ID with
 `.with_id("M73")` or `.with_match_number(73)`; `id()` then returns that ID and
 `custom_id()` reports it explicitly.
 
+Teams can start with a points offset, for example after a disciplinary
+deduction. The offset is added to points earned from matches, persists across
+refreshes, and is reflected in rankings and qualification:
+
+```rust
+use football_model::{Group, Ranking, Team};
+
+let mut group = Group::new("demo", "Demo league", Ranking::goals_difference());
+group.add_team(Team::new("A", "Team A"));
+group.set_points_offset("A", -3).unwrap();
+
+assert_eq!(group.table().rows()[0].total_points(), -3);
+```
+
 Matches can also carry an explicit kick-off time with a UTC offset, venue
 metadata, and a ranking selected by named strategy:
 

@@ -183,7 +183,7 @@ pub(crate) struct CriterionStats {
 impl CriterionStats {
     pub(crate) fn from_row(row: &TableRow, goals_final: bool) -> Self {
         Self {
-            points: i64::from(row.points()),
+            points: i64::from(row.total_points()),
             won: i64::from(row.won()),
             wins_away: i64::from(row.wins_away()),
             tiebreak: i64::from(row.tiebreak()),
@@ -947,7 +947,7 @@ mod tests {
 
         assert_eq!(
             stats.value(Criterion::Points),
-            Some(i64::from(row.points()))
+            Some(i64::from(row.total_points()))
         );
         assert_eq!(stats.value(Criterion::Wins), Some(i64::from(row.won())));
         assert_eq!(
@@ -974,7 +974,7 @@ mod tests {
         let pending = CriterionStats::from_row(row, false);
         assert_eq!(
             pending.value(Criterion::Points),
-            Some(i64::from(row.points()))
+            Some(i64::from(row.total_points()))
         );
         assert_eq!(pending.value(Criterion::GoalsDifference), None);
         assert_eq!(pending.value(Criterion::GoalsFor), None);
@@ -982,7 +982,7 @@ mod tests {
 
         assert_eq!(
             stats.points_value(Criterion::Points),
-            Some(i64::from(row.points()))
+            Some(i64::from(row.total_points()))
         );
         assert_eq!(stats.points_value(Criterion::GoalsDifference), None);
     }

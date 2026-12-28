@@ -30,6 +30,9 @@ pub struct TableRow {
     goals_away: u32,
     wins_away: u32,
     points: u32,
+    /// An adjustment added to the points earned from matches. Negative values
+    /// represent disciplinary or other external deductions.
+    points_offset: i32,
     /// A manually entered tie-breaker value. Higher is better.
     ///
     /// This can represent conduct deductions (FIFA publishes negative values
@@ -54,6 +57,7 @@ impl TableRow {
             goals_away: 0,
             wins_away: 0,
             points: 0,
+            points_offset: 0,
             tiebreak: 0,
         }
     }
@@ -190,9 +194,30 @@ impl TableRow {
         self.goals_away
     }
 
-    /// Points, using the usual 3-1-0 scheme.
+    /// Points earned from matches, using the usual 3-1-0 scheme, excluding any
+    /// [`points_offset`](Self::points_offset).
     pub fn points(&self) -> u32 {
         self.points
+    }
+
+    /// Total points after applying the team's
+    /// [`points_offset`](Self::points_offset).
+    ///
+    /// This is the value used for ranking, rendering and qualification. The
+    /// total can be negative when a deduction exceeds earned points.
+    pub fn total_points(&self) -> i32 {
+        self.points as i32 + self.points_offset
+    }
+
+    /// The adjustment added to points earned from matches.
+    ///
+    /// Negative values represent deductions, for example `-3` to start a team
+    /// three points below zero. The offset persists across refreshes and is
+    /// applied to overall standings and qualification calculations. It is not
+    /// applied inside head-to-head sub-tables built for direct-comparison
+    /// rankings.
+    pub fn points_offset(&self) -> i32 {
+        self.points_offset
     }
 
     /// The manually entered tie-breaker value for this team.
@@ -271,6 +296,24 @@ impl Table {
     /// Looks up a row by team ID.
     pub fn row_by_id(&self, team_id: &str) -> Option<&TableRow> {
         self.rows.iter().find(|row| row.team.id() == team_id)
+    }
+
+    /// Sets a team's points offset.
+    ///
+    /// The offset is added to points earned from matches; use negative values
+    /// for deductions. It persists across refreshes and is reflected in
+    /// [`TableRow::total_points`] and qualification calculations. Head-to-head
+    /// sub-tables built for direct-comparison rankings do not inherit the
+    /// offset. The table is not re-sorted until the next
+    /// [`refresh`](Table::refresh).
+    pub fn set_points_offset(&mut self, team_id: &str, offset: i32) -> Result<(), TableError> {
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|row| row.team.id() == team_id)
+            .ok_or_else(|| TableError::TeamNotFound(team_id.to_owned()))?;
+        row.points_offset = offset;
+        Ok(())
     }
 
     /// Sets a team's manual tie-breaker value.
@@ -410,7 +453,7 @@ impl Table {
             row.goals_against,
             row.goals_difference,
             row.goals_away,
-            row.points,
+            row.total_points(),
         )?;
 
         if let Some((zone_width, zone)) = zone {
@@ -704,6 +747,67 @@ mod tests {
         let mut positions: Vec<_> = table.rows().iter().map(|row| row.position()).collect();
         positions.sort_unstable();
         assert_eq!(positions, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn points_offset_adjusts_total_and_survives_refresh() {
+        let a = team("A");
+        let b = team("B");
+        let mut table = Table::new(Ranking::goals_difference());
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        let matches = [Match::played(None, a, b, 1, 0)];
+        table.refresh(&matches);
+
+        table.set_points_offset("A", -6).unwrap();
+        table.refresh(&matches);
+
+        let row_a = table.row_by_id("A").unwrap();
+        let row_b = table.row_by_id("B").unwrap();
+        assert_eq!(row_a.points(), 3);
+        assert_eq!(row_a.total_points(), -3);
+        assert_eq!(row_a.points_offset(), -6);
+        assert_eq!(row_b.points(), 0);
+        assert_eq!(row_b.total_points(), 0);
+        assert_eq!(row_b.points_offset(), 0);
+        assert_eq!(table.rows()[0].team().id(), "B");
+
+        let rendered = table.render(&matches);
+        assert!(rendered.contains("-3"));
+        assert_eq!(table.row_by_id("A").unwrap().total_points(), -3);
+        assert_eq!(table.row_by_id("A").unwrap().points_offset(), -6);
+
+        table.set_points_offset("A", 0).unwrap();
+        table.refresh(&matches);
+        assert_eq!(table.row_by_id("A").unwrap().total_points(), 3);
+        assert_eq!(table.row_by_id("A").unwrap().points(), 3);
+        assert_eq!(
+            table.set_points_offset("missing", -3).unwrap_err(),
+            TableError::TeamNotFound("missing".to_owned())
+        );
+    }
+
+    #[test]
+    fn points_offset_is_not_applied_inside_head_to_head_subtables() {
+        let a = team("A");
+        let b = team("B");
+        let mut table = Table::new(Ranking::direct_comparison());
+        table.add_team(a.clone());
+        table.add_team(b.clone());
+        let matches = [Match::played(None, a, b, 1, 0)];
+        table.refresh(&matches);
+
+        table.set_points_offset("A", -3).unwrap();
+        table.refresh(&matches);
+
+        let row_a = table.row_by_id("A").unwrap();
+        let row_b = table.row_by_id("B").unwrap();
+        assert_eq!(row_a.points(), 3);
+        assert_eq!(row_a.total_points(), 0);
+        assert_eq!(row_b.points(), 0);
+        assert_eq!(row_b.total_points(), 0);
+        assert_eq!(row_a.position(), 1);
+        assert_eq!(row_b.position(), 2);
     }
 
     #[test]

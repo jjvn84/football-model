@@ -5,6 +5,16 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Table::set_points_offset`, `Group::set_points_offset`,
+  `TableRow::points_offset` and `TableRow::total_points` for persistent points
+  adjustments such as disciplinary deductions. Offsets are included in
+  standings, ranking and qualification calculations, but not in
+  direct-comparison head-to-head sub-tables.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added
@@ -122,5 +132,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Bracket::resolve_leg_results` rebuilding.
 - Examples for Euro 2012 and the 2026 FIFA World Cup.
 
+[Unreleased]: https://github.com/jjvn84/football-model/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/jjvn84/football-model/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jjvn84/football-model/releases/tag/v0.1.0
